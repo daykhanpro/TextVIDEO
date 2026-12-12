@@ -145,14 +145,11 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
             .setEffects(Effects(emptyList(), listOf(overlay)))
     } else {
         val fit: Effect = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
-        EditedMediaItem.Builder(clip(m, o)).setRemoveAudio(o.mute)
-            .setEffects(Effects(emptyList(), listOf(fit, overlay)))
+        EditedMediaItem.Builder(clip(m, o)).setRemoveAudio(o.videoVol == 0f)
+            .setEffects(Effects(if (o.videoVol in 0.001f..0.999f) listOf(Gain(0) { o.videoVol }) else emptyList(), listOf(fit, overlay)))
     }
     val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
-    o.music?.let {
-        val audio = EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveVideo(true).build()
-        sequences += EditedMediaItemSequence.Builder(audio).setIsLooping(true).build()
-    }
+    musicSequence(o, duration)?.let { sequences += it }
     val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
         .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, result: ExportResult) {
