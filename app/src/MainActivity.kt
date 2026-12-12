@@ -204,7 +204,7 @@ fun App() {
         blocks.list = blocks.list.map { it.copy(start = 0, end = length, marks = null) }
     }
 
-    var photo by remember { mutableIntStateOf(0) } // saýlanan foto
+    var picked by remember { mutableIntStateOf(0) } // saýlanan foto
 
     // diňe i-nji fotonyň wagty üýtgeýär (ms = 0 bolsa pozulýar), tekstler öz suratynda galýar
     fun retime(i: Int, ms: Long) {
@@ -237,8 +237,8 @@ fun App() {
         retime(i, 0)
         val rest = list.filterIndexed { x, _ -> x != i }
         o = o.copy(secs = o.secs.filterIndexed { x, _ -> x != i })
-        photo = i.coerceAtMost(rest.lastIndex)
-        time = photoStart(o.secs, photo)
+        picked = i.coerceAtMost(rest.lastIndex)
+        time = photoStart(o.secs, picked)
         vm.photosRev++
         media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, rest)
     }
@@ -276,7 +276,7 @@ fun App() {
                         vm.photosRev++
                         history.clear(); future.clear(); sync = null; time = 0
                         o = o.copy(secs = List(add.size) { 3 } + o.secs)
-                        photo = 0
+                        picked = 0
                         media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, add + old)
                     }
                     .onFailure { Exporter.message = "Foto açylmady: ${it.message}" }
@@ -371,7 +371,7 @@ fun App() {
     LaunchedEffect(blocks.selected) { if (!blocks.selected && tab == Tab.TEXT) tab = null }
     // foto basylanda: şol fotonyň paneli açylýar
     fun pickOne(i: Int) {
-        photo = i
+        picked = i
         tab = Tab.CUT
         pause()
         seek(photoStart(o.secs, i) + if (i > 0) 600 else 0)
@@ -566,7 +566,7 @@ fun App() {
                 Tab.CUT -> {
                     if (m?.photos != null) {
                         val list = m.photos
-                        val i = photo.coerceIn(0, list.lastIndex)
+                        val i = picked.coerceIn(0, list.lastIndex)
                         val sec = o.secs.getOrElse(i) { 3 }
                         var ask by remember { mutableStateOf(false) }
                         var del by remember { mutableStateOf(false) }
