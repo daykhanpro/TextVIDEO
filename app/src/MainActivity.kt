@@ -137,7 +137,7 @@ class Blocks {
 }
 
 private enum class Tab(val icon: String, val title: String, val color: Long) {
-    TEXT("T+", "Tekst", 0xFF82B374), LOOK("Aa", "Stil", 0xFFD4C95A), ANIM("≈", "Animasiýa", 0xFF4DB6A0),
+    TEXT("T+", "Tekst", 0xFF82B374),
     SOUND("♪", "Ses", 0xFFC4704F), CUT("✂\uFE0E", "Wagt", 0xFFE0A76C), SIZE("▭", "Ölçeg", 0xFFC97B8A),
     SAVE("✓", "Sakla", 0xFF82B374)
 }
@@ -152,6 +152,8 @@ fun App() {
     var style by blocks::current
     var playing by remember { mutableStateOf(true) }
     val history = vm.history
+    val future = remember { mutableStateListOf<List<Style>>() }
+    var restored by remember { mutableStateOf<List<Style>?>(null) }
     var sync by remember { mutableStateOf<List<Long>?>(null) }
     var begin by remember { mutableLongStateOf(0) }
     var tab by remember { mutableStateOf<Tab?>(null) }
@@ -173,7 +175,7 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
                     o = o.copy(from = 0, to = it.duration, seconds = 3)
-                    blocks.reset(style.copy(start = 0, end = it.duration, marks = null)); history.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
+                    blocks.reset(style.copy(start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
                 }
                 .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
         }
@@ -255,9 +257,19 @@ fun App() {
     fun undo() {
         if (history.isEmpty()) return
         if (blocks.list == history.last() && history.size > 1) history.removeAt(history.lastIndex)
+        if (blocks.list != history.last()) future.add(blocks.list)
         blocks.index = blocks.index.coerceAtMost(history.last().lastIndex)
+        restored = history.last()
         blocks.list = history.last()
     }
+    fun redo() {
+        if (future.isEmpty()) return
+        val next = future.removeAt(future.lastIndex)
+        blocks.index = blocks.index.coerceAtMost(next.lastIndex)
+        restored = next
+        blocks.list = next
+    }
+    LaunchedEffect(blocks.list) { if (blocks.list !== restored) future.clear() }
     // 0.5 sekunt üýtgemese, taryha ýazylýar
     LaunchedEffect(blocks.list, m) {
         delay(500)
@@ -276,7 +288,7 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { loadProject(ctx, key) } }
                 .onSuccess {
                     vm.id = key; o = it.options; blocks.index = 0; blocks.list = it.blocks
-                    history.clear(); sync = null; playing = true; time = 0; media = it.media
+                    history.clear(); future.clear(); sync = null; playing = true; time = 0; media = it.media
                 }
                 .onFailure { Exporter.message = "Taslama açylmady: ${it.message}" }
         }
@@ -284,7 +296,7 @@ fun App() {
     fun close() {
         vm.autosave(ctx.applicationContext) { Exporter.message = it }
         player?.pause(); song?.pause()
-        tab = null; sync = null; history.clear(); media = null; o = Options()
+        tab = null; sync = null; history.clear(); future.clear(); media = null; o = Options()
     }
     BackHandler(m != null) {
         if (tab != null) tab = null else if (sync != null) sync = null else if (progress == null) close()
@@ -344,6 +356,7 @@ fun App() {
                 }
                 Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(::undo, enabled = history.isNotEmpty() && progress == null && sync == null) { Text("↩", style = MaterialTheme.typography.headlineSmall) }
+                    TextButton(::redo, enabled = future.isNotEmpty() && progress == null && sync == null) { Text("↪", style = MaterialTheme.typography.headlineSmall) }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(::toggle) { Text("⏯\uFE0E  %.1f / %.1f".format(time / 1000f, duration / 1000f)) }
                     }
@@ -385,56 +398,7 @@ fun App() {
                         }
                         val s = style
                         when (current) {
-                Tab.TEXT -> {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        blocks.list.indices.forEach { i ->
-                            FilterChip(blocks.index == i, { blocks.index = i; seek(blocks.current.start) }, { Text("Tekst ${i + 1}") })
-                        }
-                        AssistChip({
-                            val from = time.coerceIn(0, maxOf(0, duration - 500))
-                            blocks.list = blocks.list + s.copy(text = "Täze tekst", start = from, end = duration, x = 0.5f, y = 0.5f, marks = null)
-                            blocks.index = blocks.list.lastIndex
-                        }, { Text("+ Goş") })
-                        if (blocks.list.size > 1) AssistChip({
-                            val rest = blocks.list.filterIndexed { i, _ -> i != blocks.index }
-                            blocks.index = 0
-                            blocks.list = rest
-                        }, { Text("Poz") })
-                    }
-                    OutlinedTextField(s.text, { style = s.copy(text = it, marks = null) }, Modifier.fillMaxWidth(), label = { Text("Tekst") }, maxLines = 4)
-                }
-                Tab.ANIM -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Anim.entries.forEach { a -> FilterChip(s.anim == a, { style = s.copy(anim = a) }, { Text(a.title) }) }
-                }
-                Tab.LOOK -> {
-                    Text("Taýýar şablonlar")
-                    val base = s.copy(color = -1, outline = false, neon = false, keep = false)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "Karaoke" to base.copy(anim = Anim.KARAOKE, highlight = 0xFFE91E63.toInt(), outline = true, keep = true),
-                            "Neon" to base.copy(anim = Anim.FADE, highlight = 0xFF2196F3.toInt(), neon = true),
-                            "Gutlag" to base.copy(anim = Anim.BOUNCE, color = 0xFFFFEB3B.toInt(), outline = true, size = 0.11f),
-                            "Sada" to base.copy(anim = Anim.FADE, size = 0.06f, y = 0.85f, x = 0.5f),
-                        ).forEach { (name, t) -> AssistChip({ style = t }, { Text(name) }) }
-                    }
-                    Text("Tekst reňki")
-                    Swatches(s.color) { style = s.copy(color = it) }
-                    Text("Fon we neon reňki")
-                    Swatches(s.highlight) { style = s.copy(highlight = it) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(s.outline, { style = s.copy(outline = !s.outline) }, { Text("Gyra") })
-                        FilterChip(s.neon, { style = s.copy(neon = !s.neon) }, { Text("Neon") })
-                        FilterChip(s.keep, { style = s.copy(keep = !s.keep) }, { Text("Okalany reňkli") })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ font.launch(arrayOf("*/*")) }) { Text("TTF şrift saýla") }
-                        if (s.font != null) TextButton({ style = s.copy(font = null) }) { Text("Adaty") }
-                    }
-                    Text("Ölçegi")
-                    Slider(s.size, { style = s.copy(size = it) }, valueRange = 0.03f..0.25f)
-                    Text("Beýikligi")
-                    Slider(s.y, { style = s.copy(y = it) }, valueRange = 0.1f..0.9f)
-                }
+                Tab.TEXT -> TextPanel(blocks, { font.launch(arrayOf("*/*")) }, ::addText, ::seek)
                 Tab.CUT -> {
                     if (m?.photos != null) {
                         Text("Her foto: ${o.seconds} sek")
@@ -509,7 +473,7 @@ fun App() {
 }
 
 @Composable
-private fun Swatches(selected: Int, pick: (Int) -> Unit) {
+fun Swatches(selected: Int, pick: (Int) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(0xFFFFFFFF, 0xFFFFEB3B, 0xFFE91E63, 0xFF2196F3, 0xFF4CAF50, 0xFFFF9800, 0xFF9C27B0, 0xFF000000).forEach { v ->
             val on = selected == v.toInt()
