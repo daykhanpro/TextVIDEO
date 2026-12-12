@@ -42,7 +42,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         list.put(JSONObject().put("text", s.text).put("anim", s.anim.name).put("highlight", s.highlight)
             .put("size", s.size.toDouble()).put("x", s.x.toDouble()).put("y", s.y.toDouble())
             .put("start", s.start).put("end", s.end).put("color", s.color).put("outline", s.outline)
-            .put("neon", s.neon).put("keep", s.keep).putOpt("font", s.font)
+            .put("neon", s.neon).put("angle", s.angle.toDouble()).put("shadow", s.shadow).put("back", s.back).put("keep", s.keep).putOpt("font", s.font)
             .putOpt("marks", s.marks?.let { JSONArray(it) }))
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).put("blocks", list)
@@ -65,6 +65,7 @@ fun loadProject(ctx: Context, id: String): Project {
             text = b.getString("text"), anim = Anim.valueOf(b.getString("anim")), highlight = b.getInt("highlight"),
             size = num("size"), x = num("x"), y = num("y"), start = b.getLong("start"), end = b.getLong("end"),
             color = b.getInt("color"), outline = b.getBoolean("outline"), neon = b.getBoolean("neon"),
+            angle = b.optDouble("angle", 0.0).toFloat(), shadow = b.optBoolean("shadow", true), back = b.optInt("back", 0),
             keep = b.getBoolean("keep"), font = if (b.has("font")) b.getString("font") else null,
             marks = b.optJSONArray("marks")?.let { a -> List(a.length()) { a.getLong(it) } },
         )
