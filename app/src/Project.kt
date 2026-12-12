@@ -9,21 +9,34 @@ import java.io.File
 
 class Project(val media: Media, val blocks: List<Style>, val options: Options)
 
-private fun dir(ctx: Context) = File(ctx.filesDir, "project").apply { mkdirs() }
+private fun root(ctx: Context) = File(ctx.filesDir, "projects").apply { mkdirs() }
 
-fun hasProject(ctx: Context) = File(dir(ctx), "project.json").exists()
+fun listProjects(ctx: Context): List<Pair<String, String>> =
+    root(ctx).listFiles().orEmpty().filter { File(it, "project.json").exists() }.sortedByDescending { it.name }
+        .map { it.name to java.text.SimpleDateFormat("dd.MM.yyyy HH:mm").format(java.util.Date(it.name.toLong())) }
 
-fun saveProject(ctx: Context, m: Media, blocks: List<Style>, o: Options) {
-    val dir = dir(ctx)
-    // ilki wagtlaýyn faýla ýazýarys: çeşme şol faýlyň özi bolup biler
+fun deleteProject(ctx: Context, id: String) { File(root(ctx), id).deleteRecursively() }
+
+fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Options) {
+    val dir = File(root(ctx), id).apply { mkdirs() }
+    // bir gezek göçürilýär; ýarym galan faýl ulanylmaz ýaly ilki .tmp
     fun copy(uri: Uri, name: String) {
+        if (File(dir, name).exists()) return
         val tmp = File(dir, "$name.tmp")
         ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
         check(tmp.renameTo(File(dir, name)))
     }
     if (m.photos == null) copy(m.uri, "video")
-    else m.photos.forEachIndexed { i, b -> File(dir, "p$i.jpg").outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) } }
-    o.music?.let { copy(it, "music") }
+    else m.photos.forEachIndexed { i, b ->
+        val f = File(dir, "p$i.jpg")
+        if (!f.exists()) f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+    }
+    val music = o.music?.let {
+        val own = it.scheme == "file" && it.path?.startsWith(dir.path) == true
+        val name = if (own) it.lastPathSegment!! else "music${it.toString().hashCode()}"
+        copy(it, name)
+        name
+    }
     val list = JSONArray()
     blocks.forEach { s ->
         list.put(JSONObject().put("text", s.text).put("anim", s.anim.name).put("highlight", s.highlight)
@@ -34,12 +47,12 @@ fun saveProject(ctx: Context, m: Media, blocks: List<Style>, o: Options) {
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).put("blocks", list)
         .put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
-        .put("music", o.music != null).put("mute", o.mute).put("trans", o.trans.name).put("seconds", o.seconds)
+        .putOpt("music", music).put("mute", o.mute).put("trans", o.trans.name).put("seconds", o.seconds)
     File(dir, "project.json").writeText(json.toString())
 }
 
-fun loadProject(ctx: Context): Project {
-    val dir = dir(ctx)
+fun loadProject(ctx: Context, id: String): Project {
+    val dir = File(root(ctx), id)
     val j = JSONObject(File(dir, "project.json").readText())
     val count = j.getInt("photos")
     val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, "video")))
@@ -58,7 +71,7 @@ fun loadProject(ctx: Context): Project {
     }
     val o = Options(
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
-        music = if (j.getBoolean("music")) Uri.fromFile(File(dir, "music")) else null,
+        music = if (j.has("music")) Uri.fromFile(File(dir, j.getString("music"))) else null,
         mute = j.getBoolean("mute"), trans = Trans.valueOf(j.getString("trans")), seconds = j.getInt("seconds"),
     )
     return Project(media, blocks, o)
