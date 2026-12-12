@@ -55,6 +55,7 @@ private fun makePlan(list: List<Style>, selected: Int): Plan {
 fun Timeline(
     media: Media, from: Long, blocks: Blocks, duration: Long, time: () -> Long,
     enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit, onAdd: (() -> Unit)? = null,
+    secs: List<Int> = emptyList(), onPhoto: (Int) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
@@ -88,7 +89,8 @@ fun Timeline(
 
     val layout = makePlan(blocks.list, blocks.index)
     val addNow by rememberUpdatedState(onAdd)
-    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * 32).dp).pointerInput(length, enabled) {
+    val photoTap by rememberUpdatedState(onPhoto)
+    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * 32).dp).pointerInput(length, enabled, secs) {
         if (!enabled) return@pointerInput
         val textTop = 70.dp.toPx()
         val rowH = 32.dp.toPx()
@@ -162,7 +164,10 @@ fun Timeline(
                 e.changes.forEach { it.consume() }
             }
             if (!moved && !pinch) {
+                val tapped = now + ((at.x - size.width / 2f) * 1000 / pps).toLong()
                 if (addTap) addNow?.invoke()
+                else if (media.photos != null && at.y in 18.dp.toPx()..66.dp.toPx() && tapped >= 0 && tapped < length)
+                    photoTap(photoAt(secs, tapped))
                 else if (grab == Drag.SCRUB) blocks.selected = false // boş ýere basylsa saýlaw aýrylýar
                 else if (grab == Drag.SELECT && hit != null) {
                     blocks.select(hitIdx)
@@ -194,26 +199,39 @@ fun Timeline(
         drawRect(Color(0xFF333333), Offset(begin, top), Size(end - begin, tile))
         canvas.save()
         canvas.clipRect(maxOf(0f, begin), top, minOf(size.width, end), top + tile)
-        var x = begin + tile * maxOf(0, ((-begin) / tile).toInt())
-        while (x < minOf(size.width, end)) {
-            val t = ((x - begin + tile / 2) * 1000 / pps).toLong().coerceIn(0L, length - 1)
-            val photos = media.photos
-            val b = if (photos != null) photos[(t * photos.size / length).toInt()]
-            else frames.getOrNull((t * count / length).toInt().coerceAtMost(frames.lastIndex))
-            if (b != null) {
-                val side = minOf(b.width, b.height)
-                val left = (b.width - side) / 2
-                val up = (b.height - side) / 2
-                canvas.drawBitmap(b, Rect(left, up, left + side, up + side), RectF(x, top, x + tile, top + tile), null)
+        fun frame(b: Bitmap, x: Float) {
+            val side = minOf(b.width, b.height)
+            val left = (b.width - side) / 2
+            val up = (b.height - side) / 2
+            canvas.drawBitmap(b, Rect(left, up, left + side, up + side), RectF(x, top, x + tile, top + tile), null)
+        }
+        val photos = media.photos
+        if (photos != null) photos.forEachIndexed { i, b ->
+            // her foto öz wagtyna görä ýer tutýar
+            val a = px(photoStart(secs, i))
+            val z = a + secs.getOrElse(i) { 3 } * pps
+            if (z > 0 && a < size.width) {
+                canvas.save()
+                canvas.clipRect(a, top, z, top + tile)
+                var x = a
+                while (x < minOf(size.width, z)) { if (x + tile > 0) frame(b, x); x += tile }
+                canvas.restore()
+                drawLine(Color.White, Offset(z, top), Offset(z, top + tile), 2.dp.toPx())
             }
-            x += tile
+        } else {
+            var x = begin + tile * maxOf(0, ((-begin) / tile).toInt())
+            while (x < minOf(size.width, end)) {
+                val t = ((x - begin + tile / 2) * 1000 / pps).toLong().coerceIn(0L, length - 1)
+                frames.getOrNull((t * count / length).toInt().coerceAtMost(frames.lastIndex))?.let { frame(it, x) }
+                x += tile
+            }
         }
         canvas.restore()
 
         // "+" : täze surat goşmak
         if (onAdd != null) {
             val left = begin - tile - 10.dp.toPx()
-            drawRoundRect(Color(0xFFFF4D6A), Offset(left, top), Size(tile, tile), CornerRadius(10.dp.toPx()))
+            drawCircle(Color(0xFFFF4D6A), tile / 2, Offset(left + tile / 2, top + tile / 2))
             val cx = left + tile / 2
             val cy = top + tile / 2
             val arm = 9.dp.toPx()
