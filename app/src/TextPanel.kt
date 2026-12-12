@@ -9,12 +9,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 
 private val pages = listOf("Klawiatura", "Şrift", "Reňk", "Stil", "Animasiýa")
 
 @Composable
-fun TextPanel(blocks: Blocks, pickFont: () -> Unit, add: () -> Unit, seek: (Long) -> Unit) {
+fun TextPanel(blocks: Blocks, pickFont: () -> Unit, done: () -> Unit, seek: (Long) -> Unit, sync: () -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     val s = blocks.current
     fun set(v: Style) { blocks.current = v }
@@ -28,13 +30,29 @@ fun TextPanel(blocks: Blocks, pickFont: () -> Unit, add: () -> Unit, seek: (Long
 
     when (page) {
         0 -> {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() } // klawiatura özi açylýar
+            OutlinedTextField(s.text, { set(s.copy(text = it, marks = null)) }, Modifier.fillMaxWidth().focusRequester(focus),
+                placeholder = { Text("Tekst ýaz...") }, maxLines = 4)
             chips {
-                blocks.list.indices.forEach { i ->
-                    FilterChip(blocks.index == i, { blocks.index = i; seek(blocks.current.start) }, { Text("Tekst ${i + 1}") })
+                AssistChip({
+                    blocks.list = blocks.list + s.copy(y = (s.y + 0.1f).coerceAtMost(1f))
+                    blocks.index = blocks.list.lastIndex
+                }, { Text("Nusga") }, enabled = s.text.isNotBlank())
+                AssistChip({
+                    if (blocks.list.size > 1) {
+                        val rest = blocks.list.filterIndexed { i, _ -> i != blocks.index }
+                        blocks.index = 0
+                        blocks.list = rest
+                    } else set(s.copy(text = "", marks = null))
+                    done()
+                }, { Text("Poz") })
+                // beýleki ýazgylar
+                blocks.list.forEachIndexed { i, b ->
+                    if (i != blocks.index && b.text.isNotBlank())
+                        FilterChip(false, { blocks.index = i; seek(b.start) }, { Text(b.text.replace('\n', ' ').take(14)) })
                 }
-                AssistChip(add, { Text("+ Goş") })
             }
-            OutlinedTextField(s.text, { set(s.copy(text = it, marks = null)) }, Modifier.fillMaxWidth(), label = { Text("Tekst") }, maxLines = 4)
         }
         1 -> {
             chips {
@@ -57,10 +75,9 @@ fun TextPanel(blocks: Blocks, pickFont: () -> Unit, add: () -> Unit, seek: (Long
         3 -> {
             val base = s.copy(color = -1, outline = false, neon = false, keep = false, shadow = true, back = 0)
             Text("Taýýar nusgalar")
-            chips {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
                     "Karaoke" to base.copy(anim = Anim.KARAOKE, highlight = 0xFFE91E63.toInt(), outline = true, keep = true),
-                    "Neon" to base.copy(anim = Anim.FADE, highlight = 0xFF2196F3.toInt(), neon = true),
                     "Gutlag" to base.copy(anim = Anim.BOUNCE, color = 0xFFFFEB3B.toInt(), outline = true, size = 0.11f),
                     "Sary ýazgy" to base.copy(anim = Anim.SLIDE, color = 0xFF000000.toInt(), back = 0xFFFFEB3B.toInt(), shadow = false),
                     "Habar" to base.copy(anim = Anim.TYPE, back = 0xFFE5503C.toInt(), y = 0.85f, size = 0.06f),
@@ -73,13 +90,12 @@ fun TextPanel(blocks: Blocks, pickFont: () -> Unit, add: () -> Unit, seek: (Long
                 FilterChip(s.neon, { set(s.copy(neon = !s.neon)) }, { Text("Neon") })
                 FilterChip(s.keep, { set(s.copy(keep = !s.keep)) }, { Text("Okalany reňkli") })
             }
-            Text("Ölçegi")
-            Slider(s.size, { set(s.copy(size = it)) }, valueRange = 0.03f..0.25f)
-            Text("Aýlamak: ${s.angle.toInt()}°")
-            Slider(s.angle, { set(s.copy(angle = it)) }, valueRange = -180f..180f)
         }
-        else -> chips {
-            Anim.entries.forEach { a -> FilterChip(s.anim == a, { set(s.copy(anim = a)) }, { Text(a.title) }) }
+        else -> {
+            chips {
+                Anim.entries.forEach { a -> FilterChip(s.anim == a, { set(s.copy(anim = a)) }, { Text(a.title) }) }
+            }
+            Button(sync, Modifier.fillMaxWidth(), enabled = s.text.isNotBlank()) { Text("Sözme-söz sazla") }
         }
     }
 }
