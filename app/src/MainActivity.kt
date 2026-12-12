@@ -28,6 +28,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -137,8 +140,8 @@ class Blocks {
 }
 
 private enum class Tab(val icon: String, val title: String, val color: Long) {
-    TEXT("T+", "Tekst", 0xFF82B374),
-    SOUND("♪", "Ses", 0xFFC4704F), CUT("✂\uFE0E", "Wagt", 0xFFE0A76C), SIZE("▭", "Ölçeg", 0xFFC97B8A),
+    TEXT("T+", "Täze tekst", 0xFF82B374),
+    SOUND("♪", "Ses", 0xFFC4704F), CUT("✂\uFE0E", "Kesmek", 0xFFE0A76C), SIZE("▭", "Ölçeg", 0xFFC97B8A),
     SAVE("✓", "Sakla", 0xFF82B374)
 }
 
@@ -175,7 +178,7 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
                     o = o.copy(from = 0, to = it.duration, seconds = 3)
-                    blocks.reset(style.copy(start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
+                    blocks.reset(style.copy(text = "", start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
                 }
                 .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
         }
@@ -245,13 +248,32 @@ fun App() {
         if (player != null) { if (player.isPlaying) player.pause() else player.play() }
         else { begin = System.currentTimeMillis() - time; playing = !playing }
     }
+    fun startSync() {
+        val t = style
+        if (words(t.text).isEmpty()) return
+        style = t.copy(anim = Anim.KARAOKE, marks = null, end = duration)
+        sync = emptyList()
+        tab = null
+        seek(t.start)
+        player?.play()
+        if (player == null) playing = true
+    }
     fun addText() {
         val from = time.coerceIn(0L, maxOf(0L, duration - 500))
-        val new = style.copy(text = "Täze tekst", start = from, end = duration, x = 0.5f, y = 0.5f, marks = null)
+        val new = style.copy(text = "", start = from, end = duration, x = 0.5f, y = 0.5f, marks = null)
         if (blocks.list.size == 1 && style.text.isBlank()) style = new
         else {
             blocks.list = blocks.list + new
             blocks.index = blocks.list.lastIndex
+        }
+        tab = Tab.TEXT
+    }
+    // ýazylman galan boş tekst panel ýapylanda aýrylýar
+    LaunchedEffect(tab) {
+        if (tab != Tab.TEXT && blocks.list.size > 1 && blocks.list.any { it.text.isBlank() }) {
+            val rest = blocks.list.filter { it.text.isNotBlank() }.ifEmpty { listOf(blocks.current) }
+            blocks.index = 0
+            blocks.list = rest
         }
     }
     fun undo() {
@@ -327,7 +349,7 @@ fun App() {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(::close, enabled = progress == null) { Text("←", style = MaterialTheme.typography.headlineSmall) }
                     Spacer(Modifier.weight(1f))
-                    Button({ tab = Tab.SAVE }, enabled = progress == null && sync == null) { Text("Sakla") }
+                    ExportButton(progress == null && sync == null) { tab = Tab.SAVE }
                 }
                 progress?.let {
                     Text("Taýýarlanýar: $it%")
@@ -360,7 +382,6 @@ fun App() {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(::toggle) { Text("⏯\uFE0E  %.1f / %.1f".format(time / 1000f, duration / 1000f)) }
                     }
-                    TextButton(::addText, enabled = progress == null && sync == null) { Text("＋ Tekst") }
                 }
                 val marks = sync
                 if (marks != null) {
@@ -382,10 +403,10 @@ fun App() {
                     Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek)
                     if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
                         Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
-                            Column(Modifier.width(76.dp).clickable(enabled = progress == null) { tab = t }.padding(vertical = 6.dp),
+                            Column(Modifier.width(76.dp).clickable(enabled = progress == null) { if (t == Tab.TEXT) addText() else tab = t }.padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(t.icon, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.headlineSmall)
-                                Text(t.title, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.labelSmall)
+                                Text(if (t == Tab.CUT && m.photos != null) "Wagt" else t.title, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -393,12 +414,12 @@ fun App() {
                     Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            Text(if (current == Tab.CUT && m.photos != null) "Wagt" else current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             TextButton({ tab = null }) { Text("✓ Taýýar") }
                         }
                         val s = style
                         when (current) {
-                Tab.TEXT -> TextPanel(blocks, { font.launch(arrayOf("*/*")) }, ::addText, ::seek)
+                Tab.TEXT -> TextPanel(blocks, { font.launch(arrayOf("*/*")) }, { tab = null }, ::seek, ::startSync)
                 Tab.CUT -> {
                     if (m?.photos != null) {
                         Text("Her foto: ${o.seconds} sek")
@@ -417,20 +438,6 @@ fun App() {
                                 if (b - a >= 500) { o = o.copy(from = a, to = b); resize(b - a) } else { cut = o.from.toFloat()..o.to.toFloat() }
                             })
                     }
-                    Text("Tekstiň wagty: %.1f – %.1f sek".format(s.start / 1000f, s.end / 1000f))
-                    RangeSlider(s.start.toFloat()..s.end.toFloat(),
-                        { style = s.copy(start = it.start.toLong(), end = it.endInclusive.toLong(), marks = null) },
-                        valueRange = 0f..duration.toFloat().coerceAtLeast(1f))
-                    Button({
-                        if (words(s.text).isNotEmpty()) {
-                            style = s.copy(anim = Anim.KARAOKE, marks = null, end = duration)
-                            sync = emptyList()
-                            tab = null
-                            seek(s.start)
-                            player?.play()
-                            if (player == null) playing = true
-                        }
-                    }, Modifier.fillMaxWidth()) { Text("Sözme-söz sazla") }
                 }
                 Tab.SOUND -> {
                     Button({ music.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) { Text("Aýdym / ses goş") }
@@ -469,6 +476,31 @@ fun App() {
     Exporter.message?.let {
         AlertDialog(onDismissRequest = { Exporter.message = null }, text = { Text(it) },
             confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
+    }
+}
+
+// tegelek, ýumşak kölegeli eksport düwmesi
+@Composable
+private fun ExportButton(enabled: Boolean, onClick: () -> Unit) {
+    val accent = androidx.compose.ui.graphics.Color(if (enabled) 0xFF7C5CFF else 0xFF555555)
+    Box(Modifier.padding(6.dp).size(52.dp)
+        .shadow(12.dp, CircleShape, ambientColor = accent, spotColor = accent)
+        .background(accent, CircleShape)
+        .clickable(enabled = enabled, onClickLabel = "Eksport", onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(24.dp)) {
+            val w = size.width
+            fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(
+                androidx.compose.ui.graphics.Color.White, Offset(w * x1, w * y1), Offset(w * x2, w * y2), 2.5.dp.toPx(), StrokeCap.Round)
+            // ýokaryk ok
+            line(0.5f, 0.08f, 0.5f, 0.64f)
+            line(0.5f, 0.08f, 0.28f, 0.3f)
+            line(0.5f, 0.08f, 0.72f, 0.3f)
+            // gap
+            line(0.12f, 0.56f, 0.12f, 0.92f)
+            line(0.12f, 0.92f, 0.88f, 0.92f)
+            line(0.88f, 0.92f, 0.88f, 0.56f)
+        }
     }
 }
 
