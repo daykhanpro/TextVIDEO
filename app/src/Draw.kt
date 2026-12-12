@@ -19,6 +19,9 @@ data class Style(
     val keep: Boolean = false,
     val font: String? = null,
     val marks: List<Long>? = null, // her sözüň başlanýan wagty
+    val angle: Float = 0f,
+    val shadow: Boolean = true,
+    val back: Int = 0, // tekstiň fony, 0 = ýok
 )
 
 fun words(t: String) = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -26,7 +29,10 @@ fun words(t: String) = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
 private val fonts = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
 
 private fun typeface(path: String?): Typeface = path?.let {
-    fonts.getOrPut(it) { Typeface.Builder(java.io.File(it)).build() ?: Typeface.DEFAULT_BOLD }
+    fonts.getOrPut(it) {
+        if (it.startsWith("sys:")) Typeface.create(it.drop(4), Typeface.BOLD)
+        else Typeface.Builder(java.io.File(it)).build() ?: Typeface.DEFAULT_BOLD
+    }
 } ?: Typeface.DEFAULT_BOLD
 
 private fun wrap(text: String, p: Paint, max: Float): List<String> =
@@ -49,7 +55,7 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
         textSize = minOf(w, h) * s.size
         typeface = typeface(s.font)
         if (s.neon) setShadowLayer(textSize / 3, 0f, 0f, s.highlight)
-        else setShadowLayer(textSize / 10, 0f, textSize / 20, Color.BLACK)
+        else if (s.shadow) setShadowLayer(textSize / 10, 0f, textSize / 20, Color.BLACK)
     }
     val stroke = if (!s.outline) null else Paint(paint).apply {
         clearShadowLayer()
@@ -71,9 +77,15 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
     var shown = if (s.anim == Anim.TYPE) (p * 1.25f * total).toInt() else total
     val bounce = if (s.anim == Anim.BOUNCE) kotlin.math.abs(kotlin.math.sin(passed / 220f)) * paint.textSize * 0.5f else 0f
     val checkpoint = c.save()
+    c.rotate(s.angle, w * s.x, h * s.y)
     if (s.anim == Anim.ZOOM) {
         val z = 0.2f + 0.8f * (passed / 600f).coerceIn(0f, 1f)
         c.scale(z, z, w * s.x, h * s.y)
+    }
+    if (s.back != 0) {
+        val e = paint.textSize * 0.25f
+        c.drawRoundRect(textBounds(w, h, s).apply { inset(-e, -e / 2) }, e, e,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.back })
     }
     val fm = paint.fontMetrics
     val lineH = paint.textSize * 1.35f
