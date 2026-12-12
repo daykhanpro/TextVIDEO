@@ -148,9 +148,18 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
 
 enum class Trans(val title: String) { NONE("Ýok"), FADE("Ýuwaş"), SLIDE("Süýşme"), ZOOM("Ulalma") }
 
-fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, per: Long, time: Long, trans: Trans) {
-    val i = (time / per).toInt().coerceIn(0, photos.lastIndex)
-    val t = if (i == 0 || trans == Trans.NONE) 1f else ((time - i * per) / 600f).coerceIn(0f, 1f)
+// i-nji fotonyň başlanýan wagty we berlen wagtdaky fotonyň belgisi
+fun photoStart(secs: List<Int>, i: Int) = secs.take(i).sum() * 1000L
+
+fun photoAt(secs: List<Int>, time: Long): Int {
+    var end = 0L
+    secs.forEachIndexed { i, s -> end += s * 1000L; if (time < end) return i }
+    return maxOf(0, secs.lastIndex)
+}
+
+fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, secs: List<Int>, time: Long, trans: Trans) {
+    val i = photoAt(secs, time).coerceAtMost(photos.lastIndex)
+    val t = if (i == 0 || trans == Trans.NONE) 1f else ((time - photoStart(secs, i)) / 600f).coerceIn(0f, 1f)
     fun put(b: Bitmap, alpha: Float = 1f, dx: Float = 0f, zoom: Float = 1f) {
         val k = minOf(w / b.width, h / b.height) * zoom
         val bw = b.width * k
