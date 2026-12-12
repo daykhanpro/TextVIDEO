@@ -2,51 +2,66 @@
 
 package com.beehepbe.textwideo
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 
-private val pages = listOf("Klawiatura", "Şrift", "Reňk", "Stil", "Animasiýa")
+// surat 1: giriziş meýdany, aşagynda ✕ gurallar ✓ zolagy, onuň aşagynda klawiatura
+private val tools = listOf(Ic.KEYBOARD to 0, Ic.PALETTE to 2, Ic.FONT to 1, Ic.STYLE to 3, Ic.ANIM to 4)
 
 @Composable
-fun TextPanel(blocks: Blocks, pickFont: () -> Unit, done: () -> Unit, seek: (Long) -> Unit, sync: () -> Unit) {
-    var page by rememberSaveable { mutableIntStateOf(0) }
+fun TextEditor(
+    blocks: Blocks, page: Int, setPage: (Int) -> Unit, pickFont: () -> Unit,
+    cancel: () -> Unit, done: () -> Unit, sync: () -> Unit,
+) {
     val s = blocks.current
     fun set(v: Style) { blocks.current = v }
-
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        pages.forEachIndexed { i, name -> FilterChip(page == i, { page = i }, { Text(name) }) }
+    val focus = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(page) {
+        if (page == 0) { focus.requestFocus(); keyboard?.show() } // klawiatura özi açylýar
+        else { manager.clearFocus(); keyboard?.hide() }
     }
+    Column(Modifier.fillMaxWidth().background(Color(0xFF1C1C1E))) {
+        TextField(s.text, { set(s.copy(text = it, marks = null)) },
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).focusRequester(focus)
+                .onFocusChanged { if (it.isFocused && page != 0) setPage(0) },
+            maxLines = 3,
+            trailingIcon = { if (s.text.isNotEmpty()) CircleIcon(Ic.CLOSE, "Arassala", size = 30.dp, onClick = { set(s.copy(text = "", marks = null)) }) },
+            colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+        Row(Modifier.fillMaxWidth().background(Color(0xFF272729)).padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            CircleIcon(Ic.CLOSE, "Ýatyr", Color(0xFFE5503C), 40.dp, onClick = cancel)
+            tools.forEach { (icon, i) ->
+                CircleIcon(icon, "Gural", if (page == i) Color(0xFF7C5CFF) else Color(0xFF45454F), 40.dp,
+                    selected = page == i, onClick = { setPage(i) })
+            }
+            CircleIcon(Ic.CHECK, "Taýýar", Color(0xFF3F9B6B), 40.dp, onClick = done)
+        }
+    }
+    if (page != 0) Column(Modifier.fillMaxWidth().height(260.dp).verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
     @Composable
     fun chips(content: @Composable () -> Unit) =
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
     when (page) {
-        0 -> {
-            val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocus() } // klawiatura özi açylýar
-            OutlinedTextField(s.text, { set(s.copy(text = it, marks = null)) }, Modifier.fillMaxWidth().focusRequester(focus),
-                placeholder = { Text("Tekst ýaz...") }, maxLines = 4)
-            chips {
-                AssistChip({ blocks.duplicate() }, { Text("Nusga") }, enabled = s.text.isNotBlank())
-                AssistChip({
-                    blocks.remove()
-                    done()
-                }, { Text("Poz") })
-                // beýleki ýazgylar
-                blocks.list.forEachIndexed { i, b ->
-                    if (i != blocks.index && b.text.isNotBlank())
-                        FilterChip(false, { blocks.select(i); seek(b.start) }, { Text(b.text.replace('\n', ' ').take(14)) })
-                }
-            }
-        }
         1 -> {
             chips {
                 listOf("Adaty" to null, "Serif" to "sys:serif", "Inçe" to "sys:sans-serif-condensed",
@@ -90,5 +105,7 @@ fun TextPanel(blocks: Blocks, pickFont: () -> Unit, done: () -> Unit, seek: (Lon
             }
             Button(sync, Modifier.fillMaxWidth(), enabled = s.text.isNotBlank()) { Text("Sözme-söz sazla") }
         }
+    }
+}
     }
 }
