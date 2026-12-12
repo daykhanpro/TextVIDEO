@@ -125,7 +125,7 @@ private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, v
         val w = bmp.width.toFloat()
         val h = bmp.height.toFloat()
         val time = presentationTimeUs / 1000
-        photos?.let { drawSlides(c, w, h, it, o.seconds * 1000L, time, o.trans) }
+        photos?.let { drawSlides(c, w, h, it, o.secs, time, o.trans) }
         blocks.forEach { drawOverlay(c, w, h, it, time) }
         return bmp
     }
