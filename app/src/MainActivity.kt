@@ -320,7 +320,7 @@ fun App() {
                     TextButton({ Exporter.cancel() }) { Text("Ýatyr") }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.weight(1f, fill = false).aspectRatio(ow.toFloat() / oh)
+                Box(Modifier.aspectRatio(ow.toFloat() / oh)
                     .background(androidx.compose.ui.graphics.Color.Black)
                     .textGestures(blocks, { time }, { sync != null || Exporter.progress != null },
                         onEdit = { tab = Tab.TEXT }, onTap = { toggle() })) {
