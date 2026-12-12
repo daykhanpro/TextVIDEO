@@ -15,9 +15,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
+import kotlin.math.*
 
-private enum class Grab { NONE, MOVE, SIZE, DELETE, EDIT }
+private enum class Grab { NONE, MOVE, SIZE, DELETE, EDIT, COPY }
 
 private fun visible(s: Style, t: Long) = t in s.start..s.end && s.text.isNotBlank()
 
@@ -28,12 +28,24 @@ private fun frame(w: Float, h: Float, s: Style, r: Float) = textBounds(w, h, s).
     top = top.coerceIn(r, h - r); bottom = bottom.coerceIn(r, h - r)
 }
 
+private fun unrotate(p: Offset, w: Float, h: Float, s: Style): Offset {
+    val a = Math.toRadians(-s.angle.toDouble())
+    val c = Offset(w * s.x, h * s.y)
+    val d = p - c
+    return c + Offset((d.x * cos(a) - d.y * sin(a)).toFloat(), (d.x * sin(a) + d.y * cos(a)).toFloat())
+}
+
 fun drawFrame(c: Canvas, w: Float, h: Float, s: Style, t: Long, r: Float) {
     if (!visible(s, t)) return
+    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = r / 10 }
+    // orta deňlenende kömekçi çyzyklar
+    p.color = 0xFFFFEB3B.toInt()
+    if (s.x == 0.5f) c.drawLine(w / 2, 0f, w / 2, h, p)
+    if (s.y == 0.5f) c.drawLine(0f, h / 2, w, h / 2, p)
+    c.save()
+    c.rotate(s.angle, w * s.x, h * s.y)
     val f = frame(w, h, s, r)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = -1; style = Paint.Style.STROKE; strokeWidth = r / 10
-    }
+    p.color = -1
     c.drawRect(f, p)
     p.style = Paint.Style.FILL
     p.textSize = r * 1.3f
@@ -44,7 +56,9 @@ fun drawFrame(c: Canvas, w: Float, h: Float, s: Style, t: Long, r: Float) {
     }
     button(f.left, f.top, "✕", 0xFFE5503C.toInt(), -1)
     button(f.right, f.top, "✎", -1, 0xFF000000.toInt())
+    button(f.left, f.bottom, "⧉", -1, 0xFF000000.toInt())
     button(f.right, f.bottom, "⤡", -1, 0xFF000000.toInt())
+    c.restore()
 }
 
 fun Modifier.textGestures(
@@ -55,46 +69,54 @@ fun Modifier.textGestures(
         val down = awaitFirstDown()
         val w = size.width.toFloat()
         val h = size.height.toFloat()
-        val at = down.position
-        fun near(x: Float, y: Float) = (at - Offset(x, y)).getDistance() <= r * 1.6f
         var grab = Grab.NONE
         if (!locked()) {
-            if (visible(blocks.current, time())) {
-                val f = frame(w, h, blocks.current, r)
+            val cur = blocks.current
+            if (visible(cur, time())) {
+                val f = frame(w, h, cur, r)
+                val at = unrotate(down.position, w, h, cur)
+                fun near(x: Float, y: Float) = (at - Offset(x, y)).getDistance() <= r * 1.6f
                 if (near(f.right, f.bottom)) grab = Grab.SIZE
                 else if (near(f.right, f.top)) grab = Grab.EDIT
                 else if (near(f.left, f.top)) grab = Grab.DELETE
+                else if (near(f.left, f.bottom)) grab = Grab.COPY
             }
             if (grab == Grab.NONE) {
                 val hit = blocks.list.indices.lastOrNull {
-                    visible(blocks.list[it], time()) && frame(w, h, blocks.list[it], r).contains(at.x, at.y)
+                    val b = blocks.list[it]
+                    val at = unrotate(down.position, w, h, b)
+                    visible(b, time()) && frame(w, h, b, r).contains(at.x, at.y)
                 }
                 if (hit != null) { blocks.index = hit; grab = Grab.MOVE }
             }
         }
+        val orig = blocks.current
+        val center = Offset(w * orig.x, h * orig.y)
+        val from = down.position - center
         var moved = false
         var total = Offset.Zero
         while (true) {
             val e = awaitPointerEvent()
             val pressed = e.changes.filter { it.pressed }
             if (pressed.isEmpty()) break
-            val b = blocks.current
             if (pressed.size > 1) {
                 moved = true
-                if (!locked()) blocks.current = b.copy(size = (b.size * e.calculateZoom()).coerceIn(0.03f, 0.25f))
+                val b = blocks.current
+                if (!locked()) blocks.current = b.copy(
+                    size = (b.size * e.calculateZoom()).coerceIn(0.03f, 0.25f), angle = b.angle + e.calculateRotation())
             } else {
-                val d = pressed[0].positionChange()
-                total += d
+                total += pressed[0].positionChange()
                 if (!moved && total.getDistance() < viewConfiguration.touchSlop) continue
-                val step = if (moved) d else total
                 moved = true
-                if (grab == Grab.MOVE) blocks.current = b.copy(
-                    x = (b.x + step.x / w).coerceIn(0f, 1f), y = (b.y + step.y / h).coerceIn(0f, 1f))
+                fun snap(v: Float) = if (abs(v - 0.5f) < 0.02f) 0.5f else v.coerceIn(0f, 1f)
+                if (grab == Grab.MOVE) blocks.current = orig.copy(x = snap(orig.x + total.x / w), y = snap(orig.y + total.y / h))
                 if (grab == Grab.SIZE) {
-                    val center = Offset(w * b.x, h * b.y)
-                    val old = (pressed[0].position - step - center).getDistance().coerceAtLeast(r)
-                    val new = (pressed[0].position - center).getDistance()
-                    blocks.current = b.copy(size = (b.size * new / old).coerceIn(0.03f, 0.25f))
+                    val to = pressed[0].position - center
+                    val turn = Math.toDegrees((atan2(to.y, to.x) - atan2(from.y, from.x)).toDouble()).toFloat()
+                    var angle = (orig.angle + turn + 540f).mod(360f) - 180f
+                    if (abs(angle) < 4f) angle = 0f
+                    val scale = to.getDistance() / from.getDistance().coerceAtLeast(r)
+                    blocks.current = orig.copy(size = (orig.size * scale).coerceIn(0.03f, 0.25f), angle = angle)
                 }
             }
             e.changes.forEach { it.consume() }
@@ -105,10 +127,13 @@ fun Modifier.textGestures(
                 blocks.index = 0
                 blocks.list = rest
             } else blocks.current = blocks.current.copy(text = "", marks = null)
+            Grab.COPY -> {
+                blocks.list = blocks.list + orig.copy(y = (orig.y + 0.1f).coerceAtMost(1f))
+                blocks.index = blocks.list.lastIndex
+            }
             Grab.EDIT -> onEdit()
             Grab.NONE -> onTap()
             else -> {}
         }
     }
 }
-
