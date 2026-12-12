@@ -64,7 +64,8 @@ class Media(val uri: Uri, val ratio: Float, val duration: Long, val photos: List
 
 data class Options(
     val ratio: Float = 0f, val res: Int = 720, val from: Long = 0, val to: Long = 0,
-    val music: Uri? = null, val mute: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Int> = emptyList(),
+    val music: Uri? = null, val musicName: String = "", val musicLen: Long = 0, val musicStart: Long = 0,
+    val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Int> = emptyList(),
 )
 
 fun outSize(m: Media, o: Options): Pair<Int, Int> {
@@ -283,7 +284,13 @@ fun App() {
             }
         }
     }
-    val music = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) o = o.copy(music = it) }
+    val music = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { withContext(Dispatchers.IO) { songInfo(ctx, uri) } }
+                .onSuccess { o = o.copy(music = uri, musicName = it.name, musicLen = it.length, musicStart = 0) }
+                .onFailure { Exporter.message = "Aýdym açylmady: ${it.message}" }
+        }
+    }
     val font = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val index = blocks.index
@@ -318,9 +325,10 @@ fun App() {
     LaunchedEffect(player, o.from, o.to) {
         if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time); player.play() }
     }
-    LaunchedEffect(player, o.mute) { player?.volume = if (o.mute) 0f else 1f }
-    val song = remember(o.music) {
-        o.music?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(it)); repeatMode = Player.REPEAT_MODE_ONE; prepare() } }
+    LaunchedEffect(player, o.videoVol) { player?.volume = o.videoVol }
+    val song = remember(o.music, o.musicStart) {
+        o.music?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.Builder().setUri(it).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.musicStart).build()).build()); repeatMode = Player.REPEAT_MODE_ONE; prepare() } }
     }
     DisposableEffect(song) { onDispose { song?.release() } }
     DisposableEffect(player) { onDispose { player?.release() } }
@@ -331,6 +339,7 @@ fun App() {
             if (player != null) time = player.currentPosition
             else if (playing) time = (System.currentTimeMillis() - begin) % duration
             song?.let {
+                it.volume = o.musicVol * fadeGain(time, duration, o)
                 val on = player?.isPlaying ?: (m != null && playing)
                 if (it.playWhenReady != on) it.playWhenReady = on
                 val d = it.duration
@@ -619,9 +628,7 @@ fun App() {
                     }
                 }
                 Tab.SOUND -> {
-                    Button({ music.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) { Text("Aýdym / ses goş") }
-                    if (o.music != null) TextButton({ o = o.copy(music = null) }) { Text("Goşulan sesi aýyr") }
-                    if (m.photos == null) FilterChip(o.mute, { o = o.copy(mute = !o.mute) }, { Text("Wideonyň sesini öçür") })
+                    AudioPanel(o, duration, m.photos == null, { music.launch(arrayOf("audio/*")) }, { o = it })
                 }
                 Tab.SIZE -> {
                     Text("Ekran ölçegi")
