@@ -8,10 +8,14 @@ plugins {
 val genManifest = file("build/gen/AndroidManifest.xml").apply {
     parentFile.mkdirs()
     writeText("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
 <application android:label="TextWideo" android:theme="@android:style/Theme.Material.NoActionBar">
 <activity android:name="com.beehepbe.textwideo.MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-</activity></application></manifest>""")
+</activity>
+<service android:name="com.beehepbe.textwideo.ExportService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/></application></manifest>""")
 }
 
 android {
@@ -51,6 +55,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-transformer:1.8.0")
     implementation("androidx.media3:media3-effect:1.8.0")
