@@ -238,6 +238,15 @@ fun App() {
         if (player != null) { if (player.isPlaying) player.pause() else player.play() }
         else { begin = System.currentTimeMillis() - time; playing = !playing }
     }
+    fun addText() {
+        val from = time.coerceIn(0L, maxOf(0L, duration - 500))
+        val new = style.copy(text = "Täze tekst", start = from, end = duration, x = 0.5f, y = 0.5f, marks = null)
+        if (blocks.list.size == 1 && style.text.isBlank()) style = new
+        else {
+            blocks.list = blocks.list + new
+            blocks.index = blocks.list.lastIndex
+        }
+    }
     fun undo() {
         if (history.isEmpty()) return
         if (blocks.list == history.last() && history.size > 1) history.removeAt(history.lastIndex)
@@ -299,18 +308,10 @@ fun App() {
                 OutlinedButton(::pickPhoto) { Text("Foto saýla") }
             } else key(m) {
                 val (ow, oh) = outSize(m, o)
-                Box(Modifier.heightIn(max = 420.dp).aspectRatio(ow.toFloat() / oh)
+                Box(Modifier.weight(1f, fill = false).aspectRatio(ow.toFloat() / oh)
                     .background(androidx.compose.ui.graphics.Color.Black)
-                    .clickable { toggle() }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val b = blocks.current
-                            blocks.current = b.copy(
-                                x = (b.x + pan.x / size.width).coerceIn(0f, 1f),
-                                y = (b.y + pan.y / size.height).coerceIn(0f, 1f),
-                                size = (b.size * zoom).coerceIn(0.03f, 0.25f))
-                        }
-                    }) {
+                    .textGestures(blocks, { time }, { sync != null || Exporter.progress != null },
+                        onEdit = { tab = Tab.TEXT }, onTap = { toggle() })) {
                     if (m.photos == null) AndroidView({ c -> TextureView(c) },
                         Modifier.align(Alignment.Center).aspectRatio(m.ratio), update = { player?.setVideoTextureView(it) })
                     Canvas(Modifier.matchParentSize()) {
@@ -320,18 +321,19 @@ fun App() {
                                 val shown = if (i == blocks.index && sync != null) b.copy(marks = sync) else b
                                 drawOverlay(c.nativeCanvas, size.width, size.height, shown, time)
                             }
+                            if (sync == null && progress == null)
+                                drawFrame(c.nativeCanvas, size.width, size.height, blocks.current, time, 14.dp.toPx())
                         }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(::toggle) { Text("⏯") }
-                    Slider(time.toFloat(), { seek(it.toLong()) }, Modifier.weight(1f),
-                        enabled = sync == null, valueRange = 0f..duration.toFloat().coerceAtLeast(1f))
-                    Text(" %.1f / %.1f".format(time / 1000f, duration / 1000f))
+                    Text("%.1f / %.1f".format(time / 1000f, duration / 1000f), Modifier.weight(1f))
+                    TextButton(::addText, enabled = sync == null && progress == null) { Text("＋ Tekst") }
                 }
+                Timeline(blocks, duration, { time }, sync == null && progress == null, ::seek)
                 val marks = sync
-                if (marks == null) Text("Teksti süýşür, iki barmak bilen ulalt")
-                else {
+                if (marks != null) {
                     val list = words(style.text)
                     Button({
                         if (marks.isEmpty() || time > marks.last()) {
