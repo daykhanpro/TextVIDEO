@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -25,13 +26,35 @@ import kotlin.math.abs
 
 private enum class Drag { SCRUB, SELECT, START, END, MOVE }
 
-private const val ROWS = 3
+private const val MAX_ROWS = 4
+
+// wagty üst-üste düşmeýän tekstler bir hatarda yzly-yzyna durýar; üst-üste düşenler aşak geçýär
+private fun trackRows(list: List<Style>): IntArray {
+    val rows = IntArray(list.size) { -1 }
+    val ends = mutableListOf<Long>()
+    list.indices.filter { list[it].text.isNotBlank() }.sortedBy { list[it].start }.forEach { i ->
+        var r = ends.indexOfFirst { it <= list[i].start }
+        if (r < 0) { ends += 0L; r = ends.lastIndex }
+        ends[r] = list[i].end
+        rows[i] = r
+    }
+    return rows
+}
+
+private class Plan(val rows: IntArray, val shown: Int, val first: Int)
+
+private fun makePlan(list: List<Style>, selected: Int): Plan {
+    val rows = trackRows(list)
+    val shown = ((rows.maxOrNull() ?: -1) + 1).coerceIn(1, MAX_ROWS)
+    val first = (maxOf(rows.getOrElse(selected) { 0 }, 0) - shown + 1).coerceAtLeast(0)
+    return Plan(rows, shown, first)
+}
 
 // ak çyzyk ortada durýar, zolak süýşýär; iki barmak bilen ulaldylýar
 @Composable
 fun Timeline(
     media: Media, from: Long, blocks: Blocks, duration: Long, time: () -> Long,
-    enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit,
+    enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit, onAdd: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
@@ -63,7 +86,9 @@ fun Timeline(
         }
     }
 
-    Canvas(Modifier.fillMaxWidth().height((70 + ROWS * 32).dp).pointerInput(length, enabled) {
+    val layout = makePlan(blocks.list, blocks.index)
+    val addNow by rememberUpdatedState(onAdd)
+    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * 32).dp).pointerInput(length, enabled) {
         if (!enabled) return@pointerInput
         val textTop = 70.dp.toPx()
         val rowH = 32.dp.toPx()
@@ -73,19 +98,34 @@ fun Timeline(
             val now = time()
             val at = down.position
             fun px(t: Long) = size.width / 2f + (t - now) * pps / 1000
-            val first = (blocks.index - ROWS + 1).coerceAtLeast(0)
-            val row = if (at.y >= textTop) ((at.y - textTop) / rowH).toInt() + first else -1
-            val hit = blocks.list.getOrNull(row)?.takeIf { it.text.isNotBlank() }
+            // wideo zolagynyň başyndaky "+" düwmesi
+            val tile = 48.dp.toPx()
+            val plusLeft = px(0L) - tile - 10.dp.toPx()
+            val addTap = addNow != null && at.y in 18.dp.toPx()..(18.dp.toPx() + tile) && at.x in plusLeft..(plusLeft + tile)
+            val plan = makePlan(blocks.list, blocks.index)
+            val line = if (at.y >= textTop) ((at.y - textTop) / rowH).toInt() + plan.first else -1
+            var hitIdx = -1
             var grab = Drag.SCRUB
-            if (hit != null) {
-                val a = px(hit.start)
-                val z = px(hit.end)
-                if (row != blocks.index) {
-                    if (at.x in a..z) grab = Drag.SELECT
-                } else if (abs(at.x - z) < near && abs(at.x - z) <= abs(at.x - a)) grab = Drag.END
-                else if (abs(at.x - a) < near) grab = Drag.START
-                else if (at.x in a..z) grab = Drag.MOVE
+            if (line >= 0) {
+                val cur = blocks.list.getOrNull(blocks.index)
+                // saýlanan tekstiň gyrasyny tutmak
+                if (blocks.selected && cur != null && plan.rows.getOrElse(blocks.index) { -1 } == line) {
+                    val a = px(cur.start)
+                    val z = px(cur.end)
+                    if (abs(at.x - z) < near && abs(at.x - z) <= abs(at.x - a)) grab = Drag.END
+                    else if (abs(at.x - a) < near) grab = Drag.START
+                    else if (at.x in a..z) grab = Drag.MOVE
+                    if (grab != Drag.SCRUB) hitIdx = blocks.index
+                }
+                // başga tekste basylsa, ol saýlanýar
+                if (hitIdx < 0) {
+                    val i = blocks.list.indices.lastOrNull {
+                        plan.rows.getOrElse(it) { -1 } == line && at.x in px(blocks.list[it].start)..px(blocks.list[it].end)
+                    }
+                    if (i != null) { hitIdx = i; grab = Drag.SELECT }
+                }
             }
+            val hit = blocks.list.getOrNull(hitIdx)
             var moved = false
             var pinch = false
             var total = 0f
@@ -121,7 +161,14 @@ fun Timeline(
                 }
                 e.changes.forEach { it.consume() }
             }
-            if (!moved && !pinch && grab == Drag.SELECT) blocks.index = row
+            if (!moved && !pinch) {
+                if (addTap) addNow?.invoke()
+                else if (grab == Drag.SCRUB) blocks.selected = false // boş ýere basylsa saýlaw aýrylýar
+                else if (grab == Drag.SELECT && hit != null) {
+                    blocks.select(hitIdx)
+                    if (now !in hit.start..hit.end) seek(hit.start) // tekst ekranda görünsin
+                }
+            }
         }
     }) {
         val now = time()
@@ -163,18 +210,30 @@ fun Timeline(
         }
         canvas.restore()
 
+        // "+" : täze surat goşmak
+        if (onAdd != null) {
+            val left = begin - tile - 10.dp.toPx()
+            drawRoundRect(Color(0xFFFF4D6A), Offset(left, top), Size(tile, tile), CornerRadius(10.dp.toPx()))
+            val cx = left + tile / 2
+            val cy = top + tile / 2
+            val arm = 9.dp.toPx()
+            drawLine(Color.White, Offset(cx - arm, cy), Offset(cx + arm, cy), 3.dp.toPx(), StrokeCap.Round)
+            drawLine(Color.White, Offset(cx, cy - arm), Offset(cx, cy + arm), 3.dp.toPx(), StrokeCap.Round)
+        }
+
         // tekst hatarlary
-        val first = (blocks.index - ROWS + 1).coerceAtLeast(0)
         val round = CornerRadius(6.dp.toPx())
         ink.color = -1
         ink.textSize = 13.dp.toPx()
-        for (i in first until minOf(blocks.list.size, first + ROWS)) {
+        for (i in blocks.list.indices) {
             val s = blocks.list[i]
             if (s.text.isBlank()) continue
-            val y = 70.dp.toPx() + (i - first) * 32.dp.toPx()
+            val line = layout.rows.getOrElse(i) { -1 } - layout.first
+            if (line !in 0 until layout.shown) continue
+            val y = 70.dp.toPx() + line * 32.dp.toPx()
             val a = px(s.start)
             val z = px(s.end)
-            val selected = i == blocks.index
+            val selected = blocks.selected && i == blocks.index
             drawRoundRect(if (selected) Color(0xFF82B374) else Color(0xFF4E6B46), Offset(a, y), Size(z - a, 28.dp.toPx()), round)
             canvas.save()
             canvas.clipRect(a, y, z, y + 28.dp.toPx())
