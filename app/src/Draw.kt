@@ -155,3 +155,14 @@ fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, per: Long, t
         if (trans == Trans.SLIDE) w * (1 - t) else 0f,
         if (trans == Trans.ZOOM) 0.5f + 0.5f * t else 1f)
 }
+
+// tekstiň ekrandaky tutýan ýeri (çarçuwa üçin)
+fun textBounds(w: Float, h: Float, s: Style): RectF {
+    val p = Paint().apply { textSize = minOf(w, h) * s.size; typeface = typeface(s.font) }
+    val lines = wrap(s.text, p, w * 0.9f)
+    val half = (lines.maxOfOrNull { p.measureText(it) } ?: 0f) / 2
+    val lineH = p.textSize * 1.35f
+    val extra = lineH * (lines.size - 1).coerceAtLeast(0)
+    val first = h * s.y - extra / 2
+    return RectF(w * s.x - half, first + p.fontMetrics.ascent, w * s.x + half, first + extra + p.fontMetrics.descent)
+}
