@@ -17,7 +17,7 @@ fun listProjects(ctx: Context): List<Pair<String, String>> =
 
 fun deleteProject(ctx: Context, id: String) { File(root(ctx), id).deleteRecursively() }
 
-fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Options) {
+fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Options, rewritePhotos: Boolean = false) {
     val dir = File(root(ctx), id).apply { mkdirs() }
     // bir gezek göçürilýär; ýarym galan faýl ulanylmaz ýaly ilki .tmp
     fun copy(uri: Uri, name: String) {
@@ -29,7 +29,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     if (m.photos == null) copy(m.uri, "video")
     else m.photos.forEachIndexed { i, b ->
         val f = File(dir, "p$i.jpg")
-        if (!f.exists()) f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        if (rewritePhotos || !f.exists()) f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
     }
     val music = o.music?.let {
         val own = it.scheme == "file" && it.path?.startsWith(dir.path) == true
