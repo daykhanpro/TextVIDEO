@@ -1,0 +1,188 @@
+package com.beehepbe.textwideo
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as ACanvas
+import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.TextureView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.*
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.*
+import androidx.media3.common.Effect
+import androidx.media3.common.util.Size
+import androidx.media3.effect.*
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.*
+import androidx.media3.transformer.Composition
+import com.google.common.collect.ImmutableList
+import kotlinx.coroutines.*
+import java.io.File
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+
+object Exporter {
+    var progress by mutableStateOf<Int?>(null)
+    var message by mutableStateOf<String?>(null)
+    private var transformer: Transformer? = null
+    private var app: Context? = null
+    private val scope = MainScope()
+
+    fun start(ctx: Context, m: Media, blocks: List<Style>, o: Options, duration: Long) {
+        val c = ctx.applicationContext
+        app = c
+        progress = 0
+        try {
+            transformer = export(c, m, blocks, duration, o) { error -> finish(error ?: "Saklandy: Movies/TextWideo") }
+        } catch (e: Exception) {
+            finish("Eksport başlamady: ${e.message}")
+            return
+        }
+        c.startForegroundService(Intent(c, ExportService::class.java))
+        scope.launch {
+            val h = ProgressHolder()
+            while (progress != null) {
+                if (transformer?.getProgress(h) == Transformer.PROGRESS_STATE_AVAILABLE) progress = h.progress
+                delay(300)
+            }
+        }
+    }
+
+    fun cancel(reason: String = "Eksport ýatyryldy") {
+        if (progress == null) return
+        transformer?.cancel()
+        finish(reason)
+    }
+
+    private fun finish(text: String) {
+        progress = null
+        transformer = null
+        message = text
+        app?.let { it.stopService(Intent(it, ExportService::class.java)) }
+    }
+}
+
+// programmadan çykylsa-da eksport dowam eder ýaly
+class ExportService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel("export", "Eksport", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, "export").setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Wideo taýýarlanýar").setOngoing(true).build()
+        val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        startForeground(1, n, type)
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) = Exporter.cancel("Eksport wagty gutardy")
+}
+
+private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, val o: Options) : BitmapOverlay() {
+    private lateinit var bmp: Bitmap
+    override fun configure(videoSize: Size) {
+        super.configure(videoSize)
+        bmp = Bitmap.createBitmap(videoSize.width, videoSize.height, Bitmap.Config.ARGB_8888)
+    }
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        bmp.eraseColor(0)
+        val c = ACanvas(bmp)
+        val w = bmp.width.toFloat()
+        val h = bmp.height.toFloat()
+        val time = presentationTimeUs / 1000
+        photos?.let { drawSlides(c, w, h, it, o.seconds * 1000L, time, o.trans) }
+        blocks.forEach { drawOverlay(c, w, h, it, time) }
+        return bmp
+    }
+}
+
+private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Options, done: (String?) -> Unit): Transformer {
+    val out = File(ctx.cacheDir, "out.mp4").apply { delete() }
+    val (w, h) = outSize(m, o)
+    val overlay: Effect = OverlayEffect(ImmutableList.of<TextureOverlay>(SceneOverlay(s, m.photos, o)))
+    val edited = if (m.photos != null) {
+        // fotolar üçin gara esasy kadr, suratlary overlay çyzýar
+        val base = File(ctx.cacheDir, "base.png")
+        val black = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(-0x1000000) }
+        base.outputStream().use { black.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val item = MediaItem.Builder().setUri(Uri.fromFile(base)).setImageDurationMs(duration).build()
+        EditedMediaItem.Builder(item).setDurationUs(duration * 1000).setFrameRate(30)
+            .setEffects(Effects(emptyList(), listOf(overlay)))
+    } else {
+        val fit: Effect = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
+        EditedMediaItem.Builder(clip(m, o)).setRemoveAudio(o.mute)
+            .setEffects(Effects(emptyList(), listOf(fit, overlay)))
+    }
+    val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
+    o.music?.let {
+        val audio = EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveVideo(true).build()
+        sequences += EditedMediaItemSequence.Builder(audio).setIsLooping(true).build()
+    }
+    val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
+        .addListener(object : Transformer.Listener {
+            override fun onCompleted(composition: Composition, result: ExportResult) {
+                CoroutineScope(Dispatchers.Main).launch {
+                    val r = withContext(Dispatchers.IO) { runCatching { save(ctx, out) } }
+                    done(r.exceptionOrNull()?.let { "Galereýa saklap bolmady: ${it.message}" })
+                }
+            }
+            override fun onError(composition: Composition, result: ExportResult, e: ExportException) {
+                val code = e.errorCodeName
+                val hint = when {
+                    "ENCOD" in code -> "Telefon bu hili goldamaýar, pesräk hil saýla."
+                    "DECOD" in code -> "Wideo ýa-da ses formaty okalmady."
+                    "IO" in code -> "Faýl okalmady ýa-da ýadyň ýeri ýetmedi."
+                    else -> "Wideo taýýarlanmady."
+                }
+                done("$hint\n\n$code: ${e.cause?.message ?: e.message}")
+            }
+        }).build()
+    t.start(Composition.Builder(sequences).build(), out.absolutePath)
+    return t
+}
+
+private fun save(ctx: Context, file: File) {
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, "text_${System.currentTimeMillis()}.mp4")
+        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/TextWideo")
+    }
+    val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+    ctx.contentResolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
+    file.delete()
+}
