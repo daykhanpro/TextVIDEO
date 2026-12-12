@@ -72,7 +72,7 @@ fun Modifier.textGestures(
         var grab = Grab.NONE
         if (!locked()) {
             val cur = blocks.current
-            if (visible(cur, time())) {
+            if (blocks.selected && visible(cur, time())) {
                 val f = frame(w, h, cur, r)
                 val at = unrotate(down.position, w, h, cur)
                 fun near(x: Float, y: Float) = (at - Offset(x, y)).getDistance() <= r * 1.6f
@@ -87,7 +87,7 @@ fun Modifier.textGestures(
                     val at = unrotate(down.position, w, h, b)
                     visible(b, time()) && frame(w, h, b, r).contains(at.x, at.y)
                 }
-                if (hit != null) { blocks.index = hit; grab = Grab.MOVE }
+                if (hit != null) { blocks.select(hit); grab = Grab.MOVE }
             }
         }
         val orig = blocks.current
@@ -102,14 +102,14 @@ fun Modifier.textGestures(
             if (pressed.size > 1) {
                 moved = true
                 val b = blocks.current
-                if (!locked()) blocks.current = b.copy(
+                if (!locked() && blocks.selected) blocks.current = b.copy(
                     size = (b.size * e.calculateZoom()).coerceIn(0.03f, 0.25f), angle = b.angle + e.calculateRotation())
             } else {
                 total += pressed[0].positionChange()
                 if (!moved && total.getDistance() < viewConfiguration.touchSlop) continue
                 moved = true
                 fun snap(v: Float) = if (abs(v - 0.5f) < 0.02f) 0.5f else v.coerceIn(0f, 1f)
-                if (grab == Grab.MOVE) blocks.current = orig.copy(x = snap(orig.x + total.x / w), y = snap(orig.y + total.y / h))
+                if (grab == Grab.MOVE) blocks.current = blocks.current.copy(x = snap(orig.x + total.x / w), y = snap(orig.y + total.y / h))
                 if (grab == Grab.SIZE) {
                     val to = pressed[0].position - center
                     val turn = Math.toDegrees((atan2(to.y, to.x) - atan2(from.y, from.x)).toDouble()).toFloat()
@@ -122,15 +122,8 @@ fun Modifier.textGestures(
             e.changes.forEach { it.consume() }
         }
         if (!moved) when (grab) {
-            Grab.DELETE -> if (blocks.list.size > 1) {
-                val rest = blocks.list.filterIndexed { i, _ -> i != blocks.index }
-                blocks.index = 0
-                blocks.list = rest
-            } else blocks.current = blocks.current.copy(text = "", marks = null)
-            Grab.COPY -> {
-                blocks.list = blocks.list + orig.copy(y = (orig.y + 0.1f).coerceAtMost(1f))
-                blocks.index = blocks.list.lastIndex
-            }
+            Grab.DELETE -> blocks.remove()
+            Grab.COPY -> blocks.duplicate()
             Grab.EDIT -> onEdit()
             Grab.NONE -> onTap()
             else -> {}
