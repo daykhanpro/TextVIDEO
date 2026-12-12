@@ -43,6 +43,11 @@ import androidx.media3.transformer.*
 import androidx.media3.transformer.Composition
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
 
 class Media(val uri: Uri, val ratio: Float, val duration: Long, val photos: List<Bitmap>? = null)
@@ -52,15 +57,41 @@ data class Options(
     val music: Uri? = null, val mute: Boolean = false, val trans: Trans = Trans.FADE, val seconds: Int = 3,
 )
 
-private fun outSize(m: Media, o: Options): Pair<Int, Int> {
+fun outSize(m: Media, o: Options): Pair<Int, Int> {
     val r = if (o.ratio > 0f) o.ratio else m.ratio
     val w = if (r >= 1f) (o.res * r).toInt() else o.res
     val h = if (r >= 1f) o.res else (o.res / r).toInt()
     return w / 2 * 2 to h / 2 * 2
 }
 
-private fun clip(m: Media, o: Options) = MediaItem.Builder().setUri(m.uri).setClippingConfiguration(
+fun clip(m: Media, o: Options) = MediaItem.Builder().setUri(m.uri).setClippingConfiguration(
     MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.from).setEndPositionMs(o.to).build()).build()
+
+class Editor : ViewModel() {
+    var media by mutableStateOf<Media?>(null)
+    var options by mutableStateOf(Options())
+    var time by mutableLongStateOf(0)
+    var id = ""
+    val blocks = Blocks()
+    val history = mutableStateListOf<List<Style>>()
+    private val lock = Mutex()
+
+    fun newId() { id = System.currentTimeMillis().toString() }
+
+    // üýtgeşmeler awtomatik saklanýar
+    fun autosave(ctx: Context, onError: (String) -> Unit) {
+        val m = media ?: return
+        val key = id
+        val list = blocks.list
+        val o = options
+        viewModelScope.launch(Dispatchers.IO) {
+            lock.withLock {
+                runCatching { saveProject(ctx, key, m, list, o) }
+                    .onFailure { withContext(Dispatchers.Main) { onError("Awtosaklama şowsuz: ${it.message}") } }
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,7 +127,7 @@ fun loadPhotos(ctx: Context, uris: List<Uri>): Media {
     return Media(Uri.EMPTY, list[0].width.toFloat() / list[0].height, list.size * 3000L, list)
 }
 
-private class Blocks {
+class Blocks {
     var list by mutableStateOf(listOf(Style()))
     var index by mutableIntStateOf(0)
     var current: Style
@@ -113,19 +144,18 @@ private enum class Tab(val icon: String, val title: String) {
 fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var media by remember { mutableStateOf<Media?>(null) }
-    val blocks = remember { Blocks() }
+    val vm: Editor = viewModel()
+    var media by vm::media
+    val blocks = vm.blocks
     var style by blocks::current
     var playing by remember { mutableStateOf(true) }
-    val history = remember { mutableStateListOf<List<Style>>() }
-    var saved by remember { mutableStateOf(hasProject(ctx)) }
+    val history = vm.history
     var sync by remember { mutableStateOf<List<Long>?>(null) }
     var begin by remember { mutableLongStateOf(0) }
     var tab by remember { mutableStateOf<Tab?>(null) }
-    var time by remember { mutableLongStateOf(0) }
-    var o by remember { mutableStateOf(Options()) }
-    var progress by remember { mutableStateOf<Int?>(null) }
-    var job by remember { mutableStateOf<Transformer?>(null) }
+    var time by vm::time
+    var o by vm::options
+    val progress = Exporter.progress
     val m = media
     val duration = when {
         m == null -> 0L
@@ -141,9 +171,9 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
                     o = o.copy(from = 0, to = it.duration, seconds = 3)
-                    blocks.reset(style.copy(start = 0, end = it.duration, marks = null)); history.clear(); sync = null; playing = true; media = it
+                    blocks.reset(style.copy(start = 0, end = it.duration, marks = null)); history.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
                 }
-                .onFailure { Toast.makeText(ctx, "Faýl açylmady", Toast.LENGTH_LONG).show() }
+                .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
         }
     }
     val video = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) open { loadVideo(ctx, uri) } }
@@ -178,7 +208,7 @@ fun App() {
         }
     }
     LaunchedEffect(player, o.from, o.to) {
-        if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.play() }
+        if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time); player.play() }
     }
     LaunchedEffect(player, o.mute) { player?.volume = if (o.mute) 0f else 1f }
     val song = remember(o.music) {
@@ -186,7 +216,6 @@ fun App() {
     }
     DisposableEffect(song) { onDispose { song?.release() } }
     DisposableEffect(player) { onDispose { player?.release() } }
-    DisposableEffect(Unit) { onDispose { job?.cancel() } }
     LaunchedEffect(player, duration, song) {
         begin = System.currentTimeMillis() - if (player == null) time.coerceIn(0L, maxOf(0L, duration - 1)) else 0L
         while (duration > 0) {
@@ -223,34 +252,21 @@ fun App() {
             if (history.size > 50) history.removeAt(0)
         }
     }
-    fun saveNow() {
-        val current = media ?: return
-        tab = null
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { saveProject(ctx, current, blocks.list, o) }.isSuccess }
-            saved = hasProject(ctx)
-            Toast.makeText(ctx, if (ok) "Taslama saklandy" else "Saklanmady", Toast.LENGTH_LONG).show()
-        }
+    LaunchedEffect(m, blocks.list, o) {
+        delay(1500)
+        vm.autosave(ctx.applicationContext) { Exporter.message = it }
     }
-    fun loadSaved() {
+    fun loadSaved(key: String) {
         tab = null
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { loadProject(ctx) } }
+            runCatching { withContext(Dispatchers.IO) { loadProject(ctx, key) } }
                 .onSuccess {
-                    o = it.options; blocks.index = 0; blocks.list = it.blocks
-                    history.clear(); sync = null; playing = true; media = it.media
+                    vm.id = key; o = it.options; blocks.index = 0; blocks.list = it.blocks
+                    history.clear(); sync = null; playing = true; time = 0; media = it.media
                 }
-                .onFailure { Toast.makeText(ctx, "Taslama açylmady", Toast.LENGTH_LONG).show() }
+                .onFailure { Exporter.message = "Taslama açylmady: ${it.message}" }
         }
     }
-    LaunchedEffect(job) {
-        val h = ProgressHolder()
-        while (progress != null) {
-            if (job?.getProgress(h) == Transformer.PROGRESS_STATE_AVAILABLE) progress = h.progress
-            delay(300)
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(title = { Text("TextWideo") }, actions = {
@@ -275,6 +291,7 @@ fun App() {
             progress?.let {
                 Text("Taýýarlanýar: $it%")
                 LinearProgressIndicator({ it / 100f }, Modifier.fillMaxWidth())
+                OutlinedButton({ Exporter.cancel() }) { Text("Ýatyr") }
             }
             if (m == null) {
                 Text("Başlamak üçin wideo ýa-da foto saýla")
@@ -332,6 +349,11 @@ fun App() {
         }
     }
 
+    Exporter.message?.let {
+        AlertDialog(onDismissRequest = { Exporter.message = null }, text = { Text(it) },
+            confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
+    }
+
     val current = tab ?: return
     ModalBottomSheet(onDismissRequest = { tab = null }, scrimColor = androidx.compose.ui.graphics.Color.Transparent) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -342,12 +364,18 @@ fun App() {
                 Tab.FILE -> {
                     Button(::pickVideo, Modifier.fillMaxWidth()) { Text("Wideo saýla") }
                     OutlinedButton(::pickPhoto, Modifier.fillMaxWidth()) { Text("Fotolar saýla (10 çenli)") }
-                    if (saved) OutlinedButton(::loadSaved, Modifier.fillMaxWidth()) { Text("Saklanan taslamany aç") }
                     if (m != null) {
-                        Button(::saveNow, Modifier.fillMaxWidth()) { Text("Taslamany sakla") }
                         OutlinedButton({ music.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) { Text("Aýdym / ses goş") }
                         if (o.music != null) TextButton({ o = o.copy(music = null) }) { Text("Goşulan sesi aýyr") }
                         if (m.photos == null) FilterChip(o.mute, { o = o.copy(mute = !o.mute) }, { Text("Wideonyň sesini öçür") })
+                    }
+                    var projects by remember { mutableStateOf(listProjects(ctx)) }
+                    if (projects.isNotEmpty()) Text("Taslamalar (awtomatik saklanýar)")
+                    projects.forEach { (key, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ loadSaved(key) }, Modifier.weight(1f)) { Text(name) }
+                            if (key != vm.id) TextButton({ deleteProject(ctx, key); projects = listProjects(ctx) }) { Text("Poz") }
+                        }
                     }
                 }
                 Tab.TEXT -> {
@@ -449,11 +477,7 @@ fun App() {
                             tab = null
                             player?.pause()
                             song?.pause()
-                            progress = 0
-                            job = export(ctx, m, blocks.list, duration, o) { ok ->
-                                progress = null
-                                Toast.makeText(ctx, if (ok) "Saklandy" else "Ýalňyşlyk boldy", Toast.LENGTH_LONG).show()
-                            }
+                            Exporter.start(ctx, m, blocks.list, o, duration)
                         }
                     }, Modifier.fillMaxWidth()) { Text("Wideony sakla") }
                 }
@@ -474,66 +498,3 @@ private fun Swatches(selected: Int, pick: (Int) -> Unit) {
     }
 }
 
-private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, val o: Options) : BitmapOverlay() {
-    private lateinit var bmp: Bitmap
-    override fun configure(videoSize: Size) {
-        super.configure(videoSize)
-        bmp = Bitmap.createBitmap(videoSize.width, videoSize.height, Bitmap.Config.ARGB_8888)
-    }
-    override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        bmp.eraseColor(0)
-        val c = ACanvas(bmp)
-        val w = bmp.width.toFloat()
-        val h = bmp.height.toFloat()
-        val time = presentationTimeUs / 1000
-        photos?.let { drawSlides(c, w, h, it, o.seconds * 1000L, time, o.trans) }
-        blocks.forEach { drawOverlay(c, w, h, it, time) }
-        return bmp
-    }
-}
-
-private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Options, done: (Boolean) -> Unit): Transformer {
-    val out = File(ctx.cacheDir, "out.mp4").apply { delete() }
-    val (w, h) = outSize(m, o)
-    val overlay: Effect = OverlayEffect(ImmutableList.of<TextureOverlay>(SceneOverlay(s, m.photos, o)))
-    val edited = if (m.photos != null) {
-        // fotolar üçin gara esasy kadr, suratlary overlay çyzýar
-        val base = File(ctx.cacheDir, "base.png")
-        val black = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(-0x1000000) }
-        base.outputStream().use { black.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val item = MediaItem.Builder().setUri(Uri.fromFile(base)).setImageDurationMs(duration).build()
-        EditedMediaItem.Builder(item).setDurationUs(duration * 1000).setFrameRate(30)
-            .setEffects(Effects(emptyList(), listOf(overlay)))
-    } else {
-        val fit: Effect = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
-        EditedMediaItem.Builder(clip(m, o)).setRemoveAudio(o.mute)
-            .setEffects(Effects(emptyList(), listOf(fit, overlay)))
-    }
-    val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
-    o.music?.let {
-        val audio = EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveVideo(true).build()
-        sequences += EditedMediaItemSequence.Builder(audio).setIsLooping(true).build()
-    }
-    val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
-        .addListener(object : Transformer.Listener {
-            override fun onCompleted(composition: Composition, result: ExportResult) {
-                CoroutineScope(Dispatchers.Main).launch {
-                    done(withContext(Dispatchers.IO) { runCatching { save(ctx, out) }.isSuccess })
-                }
-            }
-            override fun onError(composition: Composition, result: ExportResult, e: ExportException) = done(false)
-        }).build()
-    t.start(Composition.Builder(sequences).build(), out.absolutePath)
-    return t
-}
-
-private fun save(ctx: Context, file: File) {
-    val values = ContentValues().apply {
-        put(MediaStore.Video.Media.DISPLAY_NAME, "text_${System.currentTimeMillis()}.mp4")
-        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/TextWideo")
-    }
-    val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-    ctx.contentResolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
-    file.delete()
-}
