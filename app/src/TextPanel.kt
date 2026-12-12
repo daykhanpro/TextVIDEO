@@ -35,22 +35,15 @@ fun TextPanel(blocks: Blocks, pickFont: () -> Unit, done: () -> Unit, seek: (Lon
             OutlinedTextField(s.text, { set(s.copy(text = it, marks = null)) }, Modifier.fillMaxWidth().focusRequester(focus),
                 placeholder = { Text("Tekst ýaz...") }, maxLines = 4)
             chips {
+                AssistChip({ blocks.duplicate() }, { Text("Nusga") }, enabled = s.text.isNotBlank())
                 AssistChip({
-                    blocks.list = blocks.list + s.copy(y = (s.y + 0.1f).coerceAtMost(1f))
-                    blocks.index = blocks.list.lastIndex
-                }, { Text("Nusga") }, enabled = s.text.isNotBlank())
-                AssistChip({
-                    if (blocks.list.size > 1) {
-                        val rest = blocks.list.filterIndexed { i, _ -> i != blocks.index }
-                        blocks.index = 0
-                        blocks.list = rest
-                    } else set(s.copy(text = "", marks = null))
+                    blocks.remove()
                     done()
                 }, { Text("Poz") })
                 // beýleki ýazgylar
                 blocks.list.forEachIndexed { i, b ->
                     if (i != blocks.index && b.text.isNotBlank())
-                        FilterChip(false, { blocks.index = i; seek(b.start) }, { Text(b.text.replace('\n', ' ').take(14)) })
+                        FilterChip(false, { blocks.select(i); seek(b.start) }, { Text(b.text.replace('\n', ' ').take(14)) })
                 }
             }
         }
