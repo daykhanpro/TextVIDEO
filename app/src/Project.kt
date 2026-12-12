@@ -47,7 +47,8 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).put("blocks", list)
         .put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
-        .putOpt("music", music).put("mute", o.mute).put("trans", o.trans.name).put("secs", JSONArray(o.secs))
+        .putOpt("music", music).put("musicName", o.musicName).put("musicLen", o.musicLen).put("musicStart", o.musicStart)
+        .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs))
     File(dir, "project.json").writeText(json.toString())
 }
 
@@ -73,7 +74,10 @@ fun loadProject(ctx: Context, id: String): Project {
     val o = Options(
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         music = if (j.has("music")) Uri.fromFile(File(dir, j.getString("music"))) else null,
-        mute = j.getBoolean("mute"), trans = Trans.valueOf(j.getString("trans")), // köne taslamalarda hemme fotonyň wagty birmeňzeş ("seconds")
+        musicName = j.optString("musicName", "Aýdym"), musicLen = j.optLong("musicLen"), musicStart = j.optLong("musicStart"),
+        musicVol = j.optDouble("musicVol", 1.0).toFloat(), fadeIn = j.optBoolean("fadeIn"), fadeOut = j.optBoolean("fadeOut"),
+        // köne taslamalarda diňe "mute" bar
+        videoVol = j.optDouble("videoVol", if (j.optBoolean("mute")) 0.0 else 1.0).toFloat(), trans = Trans.valueOf(j.getString("trans")), // köne taslamalarda hemme fotonyň wagty birmeňzeş ("seconds")
         secs = j.optJSONArray("secs")?.let { a -> List(a.length()) { a.getInt(it) } } ?: List(count) { j.optInt("seconds", 3) },
     )
     return Project(media, blocks, o)
