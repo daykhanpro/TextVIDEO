@@ -236,6 +236,9 @@ fun App() {
         time = t
         if (player != null) player.seekTo(t) else begin = System.currentTimeMillis() - t
     }
+    fun pause() {
+        if (player != null) player.pause() else playing = false
+    }
     fun toggle() {
         if (player != null) { if (player.isPlaying) player.pause() else player.play() }
         else { begin = System.currentTimeMillis() - time; playing = !playing }
@@ -363,7 +366,7 @@ fun App() {
                 }
                 val current = tab
                 if (current == null) {
-                    Timeline(blocks, duration, { time }, sync == null && progress == null, ::seek)
+                    Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek)
                     if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
                         Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
                             Column(Modifier.width(76.dp).clickable(enabled = progress == null) { tab = t }.padding(vertical = 6.dp),
