@@ -136,8 +136,10 @@ class Blocks {
     fun reset(first: Style) { index = 0; list = listOf(first) }
 }
 
-private enum class Tab(val icon: String, val title: String) {
-    FILE("📁", "Faýl"), TEXT("✏️", "Tekst"), LOOK("🎨", "Stil"), TIME("⏱️", "Wagt"), SAVE("💾", "Sakla")
+private enum class Tab(val icon: String, val title: String, val color: Long) {
+    TEXT("T+", "Tekst", 0xFF82B374), LOOK("Aa", "Stil", 0xFFD4C95A), ANIM("≈", "Animasiýa", 0xFF4DB6A0),
+    SOUND("♪", "Ses", 0xFFC4704F), CUT("✂\uFE0E", "Wagt", 0xFFE0A76C), SIZE("▭", "Ölçeg", 0xFFC97B8A),
+    SAVE("✓", "Sakla", 0xFF82B374)
 }
 
 @Composable
@@ -276,38 +278,48 @@ fun App() {
                 .onFailure { Exporter.message = "Taslama açylmady: ${it.message}" }
         }
     }
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("TextWideo") }, actions = {
-                TextButton(::undo, enabled = history.isNotEmpty() && progress == null && sync == null) { Text("↩ Yza") }
-            })
-        },
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t, onClick = { tab = t },
-                        enabled = progress == null && sync == null && (m != null || t == Tab.FILE),
-                        icon = { Text(t.icon) }, label = { Text(t.title) },
-                    )
-                }
-            }
-        },
-    ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            progress?.let {
-                Text("Taýýarlanýar: $it%")
-                LinearProgressIndicator({ it / 100f }, Modifier.fillMaxWidth())
-                OutlinedButton({ Exporter.cancel() }) { Text("Ýatyr") }
-            }
+    fun close() {
+        vm.autosave(ctx.applicationContext) { Exporter.message = it }
+        player?.pause(); song?.pause()
+        tab = null; sync = null; history.clear(); media = null; o = Options()
+    }
+    BackHandler(m != null) {
+        if (tab != null) tab = null else if (sync != null) sync = null else if (progress == null) close()
+    }
+    Scaffold { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
             if (m == null) {
-                Text("Başlamak üçin wideo ýa-da foto saýla")
-                Button(::pickVideo) { Text("Wideo saýla") }
-                OutlinedButton(::pickPhoto) { Text("Foto saýla") }
+                var projects by remember { mutableStateOf(listProjects(ctx)) }
+                LaunchedEffect(Unit) { delay(800); projects = listProjects(ctx) }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("TextWideo", style = MaterialTheme.typography.headlineMedium)
+                    Button(::pickVideo, Modifier.fillMaxWidth().height(72.dp)) { Text("＋ Täze wideo") }
+                    FilledTonalButton(::pickPhoto, Modifier.fillMaxWidth().height(72.dp)) { Text("＋ Täze foto (10 çenli)") }
+                    if (projects.isNotEmpty()) Text("Taslamalar", style = MaterialTheme.typography.titleMedium)
+                    projects.forEach { (key, name) ->
+                        Card({ loadSaved(key) }, Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, Modifier.weight(1f))
+                                TextButton({ deleteProject(ctx, key); projects = listProjects(ctx) }) { Text("Poz") }
+                            }
+                        }
+                    }
+                }
             } else key(m) {
                 val (ow, oh) = outSize(m, o)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(::close, enabled = progress == null) { Text("←", style = MaterialTheme.typography.headlineSmall) }
+                    Spacer(Modifier.weight(1f))
+                    Button({ tab = Tab.SAVE }, enabled = progress == null && sync == null) { Text("Sakla") }
+                }
+                progress?.let {
+                    Text("Taýýarlanýar: $it%")
+                    LinearProgressIndicator({ it / 100f }, Modifier.fillMaxWidth())
+                    TextButton({ Exporter.cancel() }) { Text("Ýatyr") }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.weight(1f, fill = false).aspectRatio(ow.toFloat() / oh)
                     .background(androidx.compose.ui.graphics.Color.Black)
                     .textGestures(blocks, { time }, { sync != null || Exporter.progress != null },
@@ -326,12 +338,14 @@ fun App() {
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(::toggle) { Text("⏯") }
-                    Text("%.1f / %.1f".format(time / 1000f, duration / 1000f), Modifier.weight(1f))
-                    TextButton(::addText, enabled = sync == null && progress == null) { Text("＋ Tekst") }
                 }
-                Timeline(blocks, duration, { time }, sync == null && progress == null, ::seek)
+                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(::undo, enabled = history.isNotEmpty() && progress == null && sync == null) { Text("↩", style = MaterialTheme.typography.headlineSmall) }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TextButton(::toggle) { Text("⏯\uFE0E  %.1f / %.1f".format(time / 1000f, duration / 1000f)) }
+                    }
+                    TextButton(::addText, enabled = progress == null && sync == null) { Text("＋ Tekst") }
+                }
                 val marks = sync
                 if (marks != null) {
                     val list = words(style.text)
@@ -347,39 +361,27 @@ fun App() {
                     }, Modifier.fillMaxWidth().height(72.dp)) { Text("Bas: ${list.getOrElse(marks.size) { "" }}") }
                     TextButton({ sync = null }) { Text("Ýatyr") }
                 }
-            }
-        }
-    }
-
-    Exporter.message?.let {
-        AlertDialog(onDismissRequest = { Exporter.message = null }, text = { Text(it) },
-            confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
-    }
-
-    val current = tab ?: return
-    ModalBottomSheet(onDismissRequest = { tab = null }, scrimColor = androidx.compose.ui.graphics.Color.Transparent) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(current.title, style = MaterialTheme.typography.titleLarge)
-            val s = style
-            when (current) {
-                Tab.FILE -> {
-                    Button(::pickVideo, Modifier.fillMaxWidth()) { Text("Wideo saýla") }
-                    OutlinedButton(::pickPhoto, Modifier.fillMaxWidth()) { Text("Fotolar saýla (10 çenli)") }
-                    if (m != null) {
-                        OutlinedButton({ music.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) { Text("Aýdym / ses goş") }
-                        if (o.music != null) TextButton({ o = o.copy(music = null) }) { Text("Goşulan sesi aýyr") }
-                        if (m.photos == null) FilterChip(o.mute, { o = o.copy(mute = !o.mute) }, { Text("Wideonyň sesini öçür") })
-                    }
-                    var projects by remember { mutableStateOf(listProjects(ctx)) }
-                    if (projects.isNotEmpty()) Text("Taslamalar (awtomatik saklanýar)")
-                    projects.forEach { (key, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton({ loadSaved(key) }, Modifier.weight(1f)) { Text(name) }
-                            if (key != vm.id) TextButton({ deleteProject(ctx, key); projects = listProjects(ctx) }) { Text("Poz") }
+                val current = tab
+                if (current == null) {
+                    Timeline(blocks, duration, { time }, sync == null && progress == null, ::seek)
+                    if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                        Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
+                            Column(Modifier.width(76.dp).clickable(enabled = progress == null) { tab = t }.padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(t.icon, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.headlineSmall)
+                                Text(t.title, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
-                }
+                } else Surface(tonalElevation = 3.dp) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton({ tab = null }) { Text("✓ Taýýar") }
+                        }
+                        val s = style
+                        when (current) {
                 Tab.TEXT -> {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         blocks.list.indices.forEach { i ->
@@ -397,9 +399,9 @@ fun App() {
                         }, { Text("Poz") })
                     }
                     OutlinedTextField(s.text, { style = s.copy(text = it, marks = null) }, Modifier.fillMaxWidth(), label = { Text("Tekst") }, maxLines = 4)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Anim.entries.forEach { a -> FilterChip(s.anim == a, { style = s.copy(anim = a) }, { Text(a.title) }) }
-                    }
+                }
+                Tab.ANIM -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Anim.entries.forEach { a -> FilterChip(s.anim == a, { style = s.copy(anim = a) }, { Text(a.title) }) }
                 }
                 Tab.LOOK -> {
                     Text("Taýýar şablonlar")
@@ -430,7 +432,7 @@ fun App() {
                     Text("Beýikligi")
                     Slider(s.y, { style = s.copy(y = it) }, valueRange = 0.1f..0.9f)
                 }
-                Tab.TIME -> {
+                Tab.CUT -> {
                     if (m?.photos != null) {
                         Text("Her foto: ${o.seconds} sek")
                         Slider(o.seconds.toFloat(), {
@@ -463,13 +465,20 @@ fun App() {
                         }
                     }, Modifier.fillMaxWidth()) { Text("Sözme-söz sazla") }
                 }
-                Tab.SAVE -> {
+                Tab.SOUND -> {
+                    Button({ music.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) { Text("Aýdym / ses goş") }
+                    if (o.music != null) TextButton({ o = o.copy(music = null) }) { Text("Goşulan sesi aýyr") }
+                    if (m.photos == null) FilterChip(o.mute, { o = o.copy(mute = !o.mute) }, { Text("Wideonyň sesini öçür") })
+                }
+                Tab.SIZE -> {
                     Text("Ekran ölçegi")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Asyl" to 0f, "9:16" to 9f / 16, "1:1" to 1f, "16:9" to 16f / 9).forEach { (name, r) ->
                             FilterChip(o.ratio == r, { o = o.copy(ratio = r) }, { Text(name) })
                         }
                     }
+                }
+                Tab.SAVE -> {
                     Text("Hili")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(360, 480, 720, 1080).forEach { q -> FilterChip(o.res == q, { o = o.copy(res = q) }, { Text("${q}p") }) }
@@ -483,8 +492,16 @@ fun App() {
                         }
                     }, Modifier.fillMaxWidth()) { Text("Wideony sakla") }
                 }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    Exporter.message?.let {
+        AlertDialog(onDismissRequest = { Exporter.message = null }, text = { Text(it) },
+            confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
     }
 }
 
