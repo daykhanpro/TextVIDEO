@@ -153,6 +153,16 @@ private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, v
     }
 }
 
+// eksportda hem, çaklamada hem şol bir bitreýt ulanylýar
+fun videoBitrate(w: Int, h: Int) = (w * h * 30 * 0.14).toInt()
+
+fun estimateMb(m: Media, o: Options, duration: Long): Float {
+    val (w, h) = outSize(m, o)
+    val sound = o.tracks.isNotEmpty() || (m.photos == null && o.videoVol > 0f)
+    val bits = videoBitrate(w, h) + if (sound) 128_000 else 0
+    return bits / 8f * (duration / 1000f) / 1_000_000f
+}
+
 private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Options, done: (String?) -> Unit): Transformer {
     // her eksporta aýratyn faýl: ýatyrylan eksport täzesine degmeýär
     ctx.cacheDir.listFiles()?.filter { it.name.startsWith("out") && it.extension == "mp4" }?.forEach { it.delete() }
@@ -174,7 +184,11 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     }
     val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
     musicSequence(o, duration)?.let { sequences += it }
-    val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
+    val encoder = androidx.media3.transformer.DefaultEncoderFactory.Builder(ctx)
+        .setRequestedVideoEncoderSettings(
+            androidx.media3.transformer.VideoEncoderSettings.Builder().setBitrate(videoBitrate(w, h)).build())
+        .build()
+    val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264).setEncoderFactory(encoder)
         .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, result: ExportResult) {
                 Exporter.saving = CoroutineScope(Dispatchers.Main).launch {
