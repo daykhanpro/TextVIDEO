@@ -61,12 +61,15 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
 
+const val MAX_PHOTOS = 30
+
 class Media(val uri: Uri, val ratio: Float, val duration: Long, val photos: List<Bitmap>? = null)
 
 data class Options(
     val ratio: Float = 0f, val res: Int = 720, val from: Long = 0, val to: Long = 0,
     val tracks: List<Track> = emptyList(),
-    val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Int> = emptyList(),
+    val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
+    val transSec: Float = 0.6f, val looks: List<Look> = emptyList(),
 )
 
 fun outSize(m: Media, o: Options): Pair<Int, Int> {
@@ -155,7 +158,7 @@ fun loadPhotos(ctx: Context, uris: List<Uri>): Media {
     val list = uris.map { uri ->
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val k = minOf(1f, 1440f / maxOf(info.size.width, info.size.height))
+            val k = minOf(1f, 1920f / maxOf(info.size.width, info.size.height))
             d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
         }
     }
@@ -234,7 +237,7 @@ fun App() {
     val m = media
     val duration = when {
         m == null -> 0L
-        m.photos != null -> o.secs.sum() * 1000L
+        m.photos != null -> o.secs.totalMs()
         else -> o.to - o.from
     }
     // wideo kesilende tekstler öz kadrlarynda galýar, sözme-söz sazlama hem süýşýär
@@ -259,13 +262,13 @@ fun App() {
     val wasPlaying = remember { booleanArrayOf(false) }
     var loading by remember { mutableStateOf<String?>(null) } // wideo ýa-da taslama açylýarka görkezilýär
     var picked by remember { mutableIntStateOf(0) } // saýlanan foto
-    var atEnd by remember { mutableStateOf(false) } // täze surat soňuna goşulsynmy
+    var insertAt by remember { mutableIntStateOf(0) } // täze suratlaryň goşuljak orny
 
     // diňe i-nji fotonyň wagty üýtgeýär (ms = 0 bolsa pozulýar), tekstler öz suratynda galýar
     fun retime(i: Int, ms: Long) {
         val from = photoStart(o.secs, i)
-        val old = o.secs[i] * 1000L
-        val total = o.secs.sum() * 1000L - old + ms
+        val old = o.secs[i].ms()
+        val total = o.secs.totalMs() - old + ms
         fun map(t: Long) = when {
             t <= from -> t
             t >= from + old -> t - old + ms
@@ -277,13 +280,19 @@ fun App() {
         }
         sync = null
     }
-    fun setSeconds(i: Int, n: Int) {
+    fun setSeconds(i: Int, n: Float) {
         if (media?.photos == null || i !in o.secs.indices) return
-        val v = n.coerceIn(1, 60)
+        val v = n.coerceAtLeast(MIN_SEC)
         if (v == o.secs[i]) return
-        retime(i, v * 1000L)
+        retime(i, v.ms())
         o = o.copy(secs = o.secs.mapIndexed { x, sec -> if (x == i) v else sec })
-        time = photoStart(o.secs, i) + if (i > 0) 600 else 0
+        time = photoShown(o, i)
+    }
+    // hemme surata birmeňzeş wagt
+    fun setAll(n: Float) {
+        o.secs.indices.forEach { setSeconds(it, n) }
+        val i = picked.coerceIn(0, maxOf(0, o.secs.lastIndex))
+        time = photoShown(o, i)
     }
     fun removePhoto(i: Int) {
         val cur = media ?: return
@@ -291,11 +300,11 @@ fun App() {
         if (list.size < 2 || i !in list.indices) return
         retime(i, 0)
         val rest = list.filterIndexed { x, _ -> x != i }
-        o = o.copy(secs = o.secs.filterIndexed { x, _ -> x != i })
+        o = o.copy(secs = o.secs.filterIndexed { x, _ -> x != i }, looks = o.looksFor(o.secs.size).filterIndexed { x, _ -> x != i })
         picked = i.coerceAtMost(rest.lastIndex)
         time = photoStart(o.secs, picked)
         vm.photosRev++
-        media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, rest)
+        media = Media(cur.uri, cur.ratio, o.secs.totalMs(), rest)
     }
 
     fun open(load: () -> Media) {
@@ -303,7 +312,7 @@ fun App() {
             loading = "Açylýar..."
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
-                    o = o.copy(from = 0, to = it.duration, secs = List(it.photos?.size ?: 0) { 3 })
+                    o = o.copy(from = 0, to = it.duration, secs = List(it.photos?.size ?: 0) { 3f }, looks = emptyList())
                     blocks.reset(style.copy(text = "", start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
                 }
                 .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
@@ -311,37 +320,67 @@ fun App() {
         }
     }
     val video = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) open { loadVideo(ctx, uri) } }
-    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        if (uris.isNotEmpty()) open { loadPhotos(ctx, uris) }
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
+        if (uris.isNotEmpty()) open { loadPhotos(ctx, uris.take(MAX_PHOTOS)) }
     }
-    val addPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+    val addPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
         val cur = media
         val old = cur?.photos
         if (uris.isNotEmpty() && cur != null && old != null) {
-            val room = 10 - old.size
-            if (uris.size > room) Toast.makeText(ctx, "Iň köp 10 surat bolýar", Toast.LENGTH_SHORT).show()
+            val room = MAX_PHOTOS - old.size
+            if (uris.size > room) Toast.makeText(ctx, "Iň köp $MAX_PHOTOS surat bolýar", Toast.LENGTH_SHORT).show()
             scope.launch {
+                loading = "Açylýar..."
                 runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, uris.take(room)) } }
                     .onSuccess { added ->
                         val add = added.photos.orEmpty()
+                        val at = insertAt.coerceIn(0, old.size)
                         val ms = add.size * 3000L
+                        val from = photoStart(o.secs, at)
+                        val total = o.secs.totalMs()
                         // tekstler öz suratlary bilen galýar; başdan başlaýanlar başdan galýar
-                        val total = o.secs.sum() * 1000L
                         blocks.list = blocks.list.map { b ->
-                            if (atEnd) { if (b.end >= total) b.copy(end = b.end + ms) else b }
-                            else if (b.start == 0L && b.marks == null) b.copy(end = b.end + ms)
-                            else b.copy(start = b.start + ms, end = b.end + ms, marks = b.marks?.map { it + ms })
+                            val stays = b.start < from || (b.start == 0L && b.marks == null)
+                            b.copy(
+                                start = if (stays) b.start else b.start + ms,
+                                end = if (b.end > from || b.end >= total) b.end + ms else b.end,
+                                marks = b.marks?.map { if (it >= from) it + ms else it },
+                            )
                         }
                         vm.photosRev++
-                        sync = null; time = 0
-                        val extra = List(add.size) { 3 }
-                        o = o.copy(secs = if (atEnd) o.secs + extra else extra + o.secs)
-                        picked = if (atEnd) old.size else 0
-                        time = photoStart(o.secs, picked)
-                        media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, if (atEnd) old + add else add + old)
+                        sync = null
+                        o = o.copy(secs = o.secs.toMutableList().apply { addAll(at, List(add.size) { 3f }) },
+                            looks = o.looksFor(old.size).toMutableList().apply { addAll(at, List(add.size) { Look() }) })
+                        picked = at
+                        time = photoShown(o, at)
+                        media = Media(cur.uri, cur.ratio, o.secs.totalMs(), old.toMutableList().apply { addAll(at, add) })
                     }
                     .onFailure { Exporter.message = "Foto açylmady: ${it.message}" }
+                loading = null
             }
+        }
+    }
+    // bir suraty başga surat bilen çalyşýar: wagty we tekstler öz ýerinde galýar
+    var swapAt by remember { mutableIntStateOf(0) }
+    val swapPicker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            loading = "Açylýar..."
+            runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, listOf(uri)) } }
+                .onSuccess { next ->
+                    val cur = media
+                    val old = cur?.photos
+                    if (cur != null && old != null && swapAt in old.indices) {
+                        vm.photosRev++
+                        sync = null
+                        picked = swapAt
+                        // täze suratda ýer we ölçeg sazlamasy täzeden başlaýar, geçiş we fon galýar
+                        o = o.withLook(swapAt, o.look(swapAt).copy(zoom = 1f, x = 0f, y = 0f, turn = 0, angle = 0f))
+                        time = photoShown(o, swapAt)
+                        media = Media(cur.uri, cur.ratio, cur.duration, old.toMutableList().also { it[swapAt] = next.photos!!.first() })
+                    }
+                }
+                .onFailure { Exporter.message = "Foto açylmady: ${it.message}" }
+            loading = null
         }
     }
     // wideony çalyşýar: tekstler, aýdym we sazlamalar galýar, tekstleriň wagty täze uzynlyga laýyklanýar
@@ -446,11 +485,17 @@ fun App() {
     }
     fun pickVideo() { tab = null; video.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
     fun pickPhoto() { tab = null; photo.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
-    fun addPhoto(end: Boolean) {
-        atEnd = end
+    fun addPhoto(at: Int) {
+        insertAt = at
         val n = media?.photos?.size ?: return
-        if (n >= 10) Toast.makeText(ctx, "Iň köp 10 surat bolýar", Toast.LENGTH_SHORT).show()
+        if (n >= MAX_PHOTOS) Toast.makeText(ctx, "Iň köp $MAX_PHOTOS surat bolýar", Toast.LENGTH_SHORT).show()
         else { pickerOpen[0] = true; addPhotos.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+    }
+
+    fun swapPhoto(i: Int) {
+        swapAt = i
+        pickerOpen[0] = true
+        swapPicker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
     }
 
     // goňşy suratlaryň ýerini çalyşýar; bir suratyň içindäki tekst onuň bilen göçýär
@@ -460,20 +505,21 @@ fun App() {
         if (i !in list.indices || j !in list.indices || kotlin.math.abs(i - j) != 1) return
         val first = minOf(i, j)
         val a = photoStart(o.secs, first)
-        val mid = a + o.secs[first] * 1000L
-        val end = mid + o.secs[first + 1] * 1000L
+        val mid = a + o.secs[first].ms()
+        val end = mid + o.secs[first + 1].ms()
         fun shift(b: Style, d: Long) = b.copy(start = b.start + d, end = b.end + d, marks = b.marks?.map { it + d })
         blocks.list = blocks.list.map {
             if (it.start >= a && it.end <= mid) shift(it, end - mid)
             else if (it.start >= mid && it.end <= end) shift(it, a - mid)
             else it // birnäçe surata uzaýan tekst ýerinde galýar
         }
-        o = o.copy(secs = o.secs.toMutableList().also { java.util.Collections.swap(it, i, j) })
+        o = o.copy(secs = o.secs.toMutableList().also { java.util.Collections.swap(it, i, j) },
+            looks = o.looksFor(list.size).toMutableList().also { java.util.Collections.swap(it, i, j) })
         vm.photosRev++
         sync = null
         media = Media(cur.uri, cur.ratio, cur.duration, list.toMutableList().also { java.util.Collections.swap(it, i, j) })
         picked = j
-        time = photoStart(o.secs, j) + if (j > 0) 600 else 0
+        time = photoShown(o, j)
     }
 
     val player = remember(m) {
@@ -618,6 +664,7 @@ fun App() {
     // rugsat berilmese-de eksport başlaýar, diňe bildiriş görünmeýär
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { startExport() }
     var page by remember { mutableIntStateOf(0) }
+    var photoPage by remember { mutableIntStateOf(0) } // surat panelindäki bölüm
     var backup by remember { mutableStateOf<List<Style>?>(null) } // ✕ üçin
     fun editText() { backup = blocks.list; page = 0; pause(); tab = Tab.TEXT }
     fun cancelText() {
@@ -632,7 +679,7 @@ fun App() {
         picked = i
         tab = Tab.CUT
         pause()
-        seek(photoStart(o.secs, i) + if (i > 0) 600 else 0)
+        seek(photoShown(o, i))
     }
     fun addText() {
         val from = time.coerceIn(0L, maxOf(0L, duration - 500))
@@ -732,6 +779,10 @@ fun App() {
             } else key(m) {
                 val (ow, oh) = outSize(m, o)
                 val editing = tab == Tab.TEXT
+                val adjusting = tab == Tab.CUT && m.photos != null && photoPage == 2
+                LaunchedEffect(adjusting, picked) {
+                    if (adjusting) { pause(); seek(photoShown(o, picked.coerceIn(0, maxOf(0, o.secs.lastIndex)))) }
+                }
                 if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BackButton(progress == null, ::close)
                     Spacer(Modifier.weight(1f))
@@ -745,15 +796,25 @@ fun App() {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.aspectRatio(ow.toFloat() / oh)
                     .background(androidx.compose.ui.graphics.Color.Black)
-                    .textGestures(blocks, { time }, { sync != null || Exporter.progress != null },
+                    .then(if (adjusting) Modifier.pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, turn ->
+                            val i = picked.coerceIn(0, maxOf(0, o.secs.lastIndex))
+                            val l = o.look(i)
+                            o = o.withLook(i, l.copy(
+                                x = (l.x + pan.x / size.width).coerceIn(-1.5f, 1.5f),
+                                y = (l.y + pan.y / size.height).coerceIn(-1.5f, 1.5f),
+                                zoom = (l.zoom * zoom).coerceIn(0.5f, 4f),
+                                angle = l.angle + turn))
+                        }
+                    } else Modifier.textGestures(blocks, { time }, { sync != null || Exporter.progress != null },
                         onEdit = ::editText,
                         editing = { tab == Tab.TEXT },
-                        onTap = { if (tab == Tab.TEXT) Unit else if (blocks.selected && sync == null) blocks.selected = false else toggle() })) {
+                        onTap = { if (tab == Tab.TEXT) Unit else if (blocks.selected && sync == null) blocks.selected = false else toggle() }))) {
                     if (m.photos == null) AndroidView({ c -> TextureView(c) },
                         Modifier.align(Alignment.Center).aspectRatio(m.ratio), update = { player?.setVideoTextureView(it) })
                     Canvas(Modifier.matchParentSize().clipToBounds()) {
                         drawIntoCanvas { c ->
-                            m.photos?.let { drawSlides(c.nativeCanvas, size.width, size.height, it, o.secs, time, o.trans) }
+                            m.photos?.let { drawSlides(c.nativeCanvas, size.width, size.height, it, o, time) }
                             blocks.list.forEachIndexed { i, b ->
                                 var shown = if (i == blocks.index && sync != null) b.copy(anim = Anim.KARAOKE, marks = sync, end = duration) else b
                                 var at = time
@@ -796,9 +857,10 @@ fun App() {
                     TextButton({ sync = null }) { Text("Ýatyr") }
                 }
                 val current = tab
+                val photoPanel = current == Tab.CUT && m.photos != null
+                if (current == null || photoPanel) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
+                        if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds)
                 if (current == null) {
-                    Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
-                        if (m.photos != null) ({ addPhoto(false) }) else null, o.secs, ::pickOne)
                     if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
                         Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
                             Column(Modifier.width(76.dp).clickable(enabled = progress == null) {
@@ -816,7 +878,7 @@ fun App() {
                 } else if (current == Tab.TEXT) TextEditor(blocks, page, { page = it }, { pickerOpen[0] = true; font.launch(arrayOf("*/*")) },
                     ::cancelText, { tab = null }, ::startSync, duration)
                 else Surface(tonalElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    Column(Modifier.fillMaxWidth().heightIn(max = if (photoPanel) 300.dp else 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(if (current == Tab.CUT && m.photos != null) "Wagt" else current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -827,10 +889,15 @@ fun App() {
                 Tab.TEXT -> {}
                 Tab.CUT -> {
                     if (m?.photos != null) PhotoPanel(
-                        m.photos, picked, o,
+                        m.photos, picked, o, photoPage, { photoPage = it },
                         pick = { pickOne(it) }, setSeconds = { i, n -> setSeconds(i, n) },
-                        remove = { removePhoto(it) }, setTrans = { o = o.copy(trans = it) },
-                        move = { from, to -> movePhoto(from, to) }, append = { addPhoto(true) },
+                        remove = { removePhoto(it) }, change = { o = it },
+                        preview = { i -> seek(maxOf(0L, photoStart(o.secs, i) - 700)); playing = true },
+                        // uzaga süýrelse, goňşy bilen ädimme-ädim çalşylýar: tekstler öz suratynda galýar
+                        move = { from, to ->
+                            var i = from
+                            while (i != to) { val j = if (to > i) i + 1 else i - 1; movePhoto(i, j); i = j }
+                        }, insert = { addPhoto(it) }, setAll = { setAll(it) }, swap = { swapPhoto(it) },
                     )
                     else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, ::previewCut) { a, b -> trim(a, b) }
                 }
