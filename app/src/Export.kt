@@ -118,11 +118,16 @@ class ExportService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) = Exporter.cancel("Eksport wagty gutardy")
 }
 
-private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, val o: Options) : BitmapOverlay() {
+private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, val o: Options, val duration: Long) : BitmapOverlay() {
     private lateinit var bmp: Bitmap
+    // hereketsiz surat bir gezek cyzylyp saklanyar, son kadrlarda dine gocurilyar
+    private var slide: Bitmap? = null
+    private var slideIndex = -1
     override fun configure(videoSize: Size) {
         super.configure(videoSize)
         bmp = Bitmap.createBitmap(videoSize.width, videoSize.height, Bitmap.Config.ARGB_8888)
+        slide = if (photos != null) Bitmap.createBitmap(videoSize.width, videoSize.height, Bitmap.Config.ARGB_8888) else null
+        slideIndex = -1
     }
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         bmp.eraseColor(0)
@@ -130,8 +135,20 @@ private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, v
         val w = bmp.width.toFloat()
         val h = bmp.height.toFloat()
         val time = presentationTimeUs / 1000
-        photos?.let { drawSlides(c, w, h, it, o, time) }
+        photos?.let { list ->
+            val fixed = staticSlide(o, list.size, time)
+            val cache = slide
+            if (fixed < 0 || cache == null) drawSlides(c, w, h, list, o, time)
+            else {
+                if (slideIndex != fixed) {
+                    drawSlides(ACanvas(cache), w, h, list, o, time)
+                    slideIndex = fixed
+                }
+                c.drawBitmap(cache, 0f, 0f, null)
+            }
+        }
         blocks.forEach { drawOverlay(c, w, h, it, time) }
+        drawEdgeFade(c, w, h, edgeFade(o, duration, time))
         return bmp
     }
 }
@@ -141,7 +158,7 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     ctx.cacheDir.listFiles()?.filter { it.name.startsWith("out") && it.extension == "mp4" }?.forEach { it.delete() }
     val out = File(ctx.cacheDir, "out_${System.currentTimeMillis()}.mp4")
     val (w, h) = outSize(m, o)
-    val overlay: Effect = OverlayEffect(ImmutableList.of<TextureOverlay>(SceneOverlay(s, m.photos, o)))
+    val overlay: Effect = OverlayEffect(ImmutableList.of<TextureOverlay>(SceneOverlay(s, m.photos, o, duration)))
     val edited = if (m.photos != null) {
         // fotolar üçin gara esasy kadr, suratlary overlay çyzýar
         val base = File(ctx.cacheDir, "base.png")
