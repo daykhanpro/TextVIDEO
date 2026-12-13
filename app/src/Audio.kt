@@ -68,23 +68,39 @@ class Gain(private val time: Long, private val gain: (Long) -> Float) : BaseAudi
     }
 }
 
-// aýdym saýlanan ýerinden başlaýar we wideo gutarýança gaýtalanýar
+// bir aýdym: start-dan stop-a çenli bölegi oýnalýar (end = 0 bolsa, soňuna çenli)
+data class Track(val uri: Uri, val name: String, val len: Long, val start: Long = 0, val end: Long = 0) {
+    val stop: Long get() = if (end > start && end < len) end else len
+    val span: Long get() = stop - start
+}
+
+// aýdymlar yzly-yzyna goýulýar we wideo gutarýança gaýtalanýar
 fun musicSequence(o: Options, duration: Long): EditedMediaItemSequence? {
-    val uri = o.music ?: return null
-    val length = o.musicLen - o.musicStart
+    if (o.tracks.isEmpty()) return null
+    val known = o.tracks.filter { it.span > 100 }
+    if (known.isEmpty()) {
+        // uzynlygy näbelli bolsa, tutuş faýl gaýtalanýar
+        val t = o.tracks.first()
+        val item = MediaItem.Builder().setUri(t.uri).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start).build()).build()
+        val edited = EditedMediaItem.Builder(item).setRemoveVideo(true)
+            .setEffects(Effects(listOf(Gain(0) { x -> o.musicVol * fadeGain(x, duration, o) }), emptyList())).build()
+        return EditedMediaItemSequence.Builder(listOf(edited)).setIsLooping(true).build()
+    }
     val items = mutableListOf<EditedMediaItem>()
     var at = 0L
+    var n = 0
     while (at < duration) {
-        val part = if (length > 100) minOf(length, duration - at) else duration
-        val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.musicStart)
-        if (length > 100) clipping.setEndPositionMs(o.musicStart + part)
-        val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(clipping.build()).build()
+        val t = known[n % known.size]
+        n++
+        val part = minOf(t.span, duration - at)
+        val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start).setEndPositionMs(t.start + part)
+        val item = MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clipping.build()).build()
         items += EditedMediaItem.Builder(item).setRemoveVideo(true)
-            .setEffects(Effects(listOf(Gain(at) { t -> o.musicVol * fadeGain(t, duration, o) }), emptyList())).build()
+            .setEffects(Effects(listOf(Gain(at) { x -> o.musicVol * fadeGain(x, duration, o) }), emptyList())).build()
         at += part
     }
-    // uzynlygy näbelli bolsa, tutuş faýl gaýtalanýar
-    return EditedMediaItemSequence.Builder(items).setIsLooping(length <= 100).build()
+    return EditedMediaItemSequence.Builder(items).build()
 }
 
 class Song(val name: String, val length: Long)
@@ -151,50 +167,17 @@ private fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
 fun AudioPanel(o: Options, duration: Long, hasVideo: Boolean, pick: () -> Unit, set: (Options) -> Unit) {
-    val ctx = LocalContext.current
-    val uri = o.music
-    if (uri == null) {
-        Button(pick, Modifier.fillMaxWidth().height(64.dp)) {
-            LineIcon(Ic.MUSIC); Spacer(Modifier.width(10.dp)); Text("Aýdym saýla")
+    o.tracks.forEachIndexed { i, track ->
+        key(i, track.uri) {
+            TrackRow(track, { n -> set(o.copy(tracks = o.tracks.mapIndexed { x, old -> if (x == i) n else old })) },
+                { set(o.copy(tracks = o.tracks.filterIndexed { x, _ -> x != i })) })
         }
-    } else {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIcon(Ic.MUSIC, "Aýdym", Color(0xFFC4704F), 40.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(o.musicName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(clock(o.musicLen), color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-            }
-            CircleIcon(Ic.PLUS, "Çalyş", size = 36.dp, onClick = pick)
-            CircleIcon(Ic.TRASH, "Aýyr", Color(0xFFE5503C), 36.dp, onClick = { set(o.copy(music = null)) })
-        }
-        var peaks by remember(uri) { mutableStateOf<List<Float>?>(null) }
-        LaunchedEffect(uri) { peaks = waveform(ctx, uri, o.musicLen) }
-        val length = o.musicLen.coerceAtLeast(1)
-        val max = maxOf(0L, length - 1000)
-        var start by remember(uri, o.musicStart) { mutableLongStateOf(o.musicStart) }
-        val now by rememberUpdatedState(o)
-        fun at(x: Float, w: Int) = (x / w * length).toLong().coerceIn(0L, max)
-        Canvas(Modifier.fillMaxWidth().height(56.dp)
-            .pointerInput(uri) { detectTapGestures { set(now.copy(musicStart = at(it.x, size.width))) } }
-            .pointerInput(uri) {
-                detectHorizontalDragGestures(onDragEnd = { set(now.copy(musicStart = start)) }) { change, dx ->
-                    change.consume()
-                    start = (start + (dx / size.width * length).toLong()).coerceIn(0L, max)
-                }
-            }) {
-            val list = peaks ?: List(160) { 0f }
-            val step = size.width / list.size
-            val from = size.width * start / length
-            val to = from + size.width * minOf(duration, length - start) / length
-            drawRoundRect(Color(0x337C5CFF), Offset(from, 0f), Size(to - from, size.height), CornerRadius(6.dp.toPx()))
-            list.forEachIndexed { i, p ->
-                val x = i * step
-                val h = maxOf(2.dp.toPx(), p * size.height)
-                drawRect(if (x in from..to) Color(0xFF9D85FF) else Color(0xFF55555C), Offset(x, (size.height - h) / 2), Size(step * 0.65f, h))
-            }
-            drawRect(Color.White, Offset(from, 0f), Size(2.dp.toPx(), size.height))
-        }
-        Text(if (peaks == null) "Ses tolkuny taýýarlanýar..." else "Başlaýan ýeri: ${clock(start)}  (süýşüriň)",
+    }
+    if (o.tracks.size < 5) Button(pick, Modifier.fillMaxWidth().height(if (o.tracks.isEmpty()) 64.dp else 48.dp)) {
+        LineIcon(Ic.MUSIC); Spacer(Modifier.width(10.dp)); Text(if (o.tracks.isEmpty()) "Aýdym saýla" else "Aýdym goş")
+    }
+    if (o.tracks.isNotEmpty()) {
+        if (o.tracks.size > 1) Text("Aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar.",
             color = Color.Gray, style = MaterialTheme.typography.labelSmall)
         Volume("Aýdymyň sesi", o.musicVol) { set(o.copy(musicVol = it)) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -203,6 +186,67 @@ fun AudioPanel(o: Options, duration: Long, hasVideo: Boolean, pick: () -> Unit, 
         }
     }
     if (hasVideo) Volume("Wideonyň sesi", o.videoVol) { set(o.copy(videoVol = it)) }
+}
+
+// bir aýdym: ses tolkuny, başlaýan we gutarýan ýeri (tutawajlary süýşüriň ýa-da basyň)
+@Composable
+private fun TrackRow(track: Track, change: (Track) -> Unit, remove: () -> Unit) {
+    val ctx = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircleIcon(Ic.MUSIC, "Aýdym", Color(0xFFC4704F), 40.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(clock(track.len), color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+        }
+        CircleIcon(Ic.TRASH, "Aýyr", Color(0xFFE5503C), 36.dp, onClick = remove)
+    }
+    var peaks by remember(track.uri) { mutableStateOf<List<Float>?>(null) }
+    LaunchedEffect(track.uri) { peaks = waveform(ctx, track.uri, track.len) }
+    val length = track.len.coerceAtLeast(1)
+    val gap = minOf(1000L, length)
+    var a by remember(track.start) { mutableLongStateOf(track.start) }
+    var b by remember(track.stop) { mutableLongStateOf(track.stop) }
+    var grabEnd by remember { mutableStateOf(false) }
+    val now by rememberUpdatedState(track)
+    fun commit() = change(now.copy(start = a, end = if (b >= length) 0L else b))
+    fun move(ms: Long) {
+        if (track.len <= 100) return
+        if (grabEnd) b = ms.coerceIn(a + gap, length) else a = ms.coerceIn(0L, b - gap)
+    }
+    Canvas(Modifier.fillMaxWidth().height(56.dp)
+        .pointerInput(track.uri) {
+            detectTapGestures { p ->
+                val ms = (p.x / size.width * length).toLong()
+                grabEnd = kotlin.math.abs(ms - b) < kotlin.math.abs(ms - a)
+                move(ms); commit()
+            }
+        }
+        .pointerInput(track.uri) {
+            var at = 0L
+            detectHorizontalDragGestures(onDragStart = { p ->
+                at = (p.x / size.width * length).toLong()
+                grabEnd = kotlin.math.abs(at - b) < kotlin.math.abs(at - a)
+            }, onDragEnd = { commit() }) { ev, dx ->
+                ev.consume()
+                at = (at + (dx / size.width * length).toLong()).coerceIn(0L, length)
+                move(at)
+            }
+        }) {
+        val list = peaks ?: List(160) { 0f }
+        val step = size.width / list.size
+        val from = size.width * a / length
+        val to = size.width * b / length
+        drawRoundRect(Color(0x337C5CFF), Offset(from, 0f), Size(to - from, size.height), CornerRadius(6.dp.toPx()))
+        list.forEachIndexed { i, p ->
+            val x = i * step
+            val h = maxOf(2.dp.toPx(), p * size.height)
+            drawRect(if (x in from..to) Color(0xFF9D85FF) else Color(0xFF55555C), Offset(x, (size.height - h) / 2), Size(step * 0.65f, h))
+        }
+        drawRect(Color.White, Offset(from, 0f), Size(2.dp.toPx(), size.height))
+        drawRect(Color.White, Offset(to - 2.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+    }
+    Text(if (peaks == null) "Ses tolkuny taýýarlanýar..." else "Başy: ${clock(a)}   Soňy: ${clock(b)}   Uzynlygy: ${clock(b - a)}  (süýşüriň)",
+        color = Color.Gray, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
