@@ -158,7 +158,7 @@ fun videoBitrate(w: Int, h: Int) = (w * h * 30 * 0.14).toInt()
 
 fun estimateMb(m: Media, o: Options, duration: Long): Float {
     val (w, h) = outSize(m, o)
-    val sound = o.tracks.isNotEmpty() || (m.photos == null && o.videoVol > 0f)
+    val sound = o.tracks.isNotEmpty() || o.voice != null || (m.photos == null && o.videoVol > 0f)
     val bits = videoBitrate(w, h) + if (sound) 128_000 else 0
     return bits / 8f * (duration / 1000f) / 1_000_000f
 }
@@ -184,6 +184,11 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     }
     val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
     musicSequence(o, duration)?.let { sequences += it }
+    o.voice?.let { v ->
+        val item = MediaItem.Builder().setUri(v.uri).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setEndPositionMs(minOf(v.len, duration)).build()).build()
+        sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(item).setRemoveVideo(true).build()).build()
+    }
     val encoder = androidx.media3.transformer.DefaultEncoderFactory.Builder(ctx)
         .setRequestedVideoEncoderSettings(
             androidx.media3.transformer.VideoEncoderSettings.Builder().setBitrate(videoBitrate(w, h)).build())
