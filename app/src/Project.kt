@@ -96,9 +96,16 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
             .putOpt("marks", s.marks?.let { JSONArray(it) }))
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).putOpt("video", video).put("blocks", list)
-        .put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
-        .put("tracks", tracks)
-        .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs))
+        .put("mediaRatio", m.ratio.toDouble()).put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
+        .put("tracks", tracks).put("transSec", o.transSec.toDouble())
+        .put("looks", JSONArray().also { a ->
+            o.looks.forEach { l ->
+                a.put(JSONObject().put("zoom", l.zoom.toDouble()).put("x", l.x.toDouble()).put("y", l.y.toDouble())
+                    .put("turn", l.turn).put("angle", l.angle.toDouble()).put("back", l.back.name)
+                    .putOpt("trans", l.trans?.name).putOpt("transSec", l.transSec?.toDouble()))
+            }
+        })
+        .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs.map { it.toDouble() }))
     writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
     // artyk galan suratlar pozulýar (json ýazylandan soň)
     dir.listFiles().orEmpty().forEach { f ->
@@ -134,7 +141,10 @@ fun loadProject(ctx: Context, id: String): Project {
     val videoName = j.optString("video", "video")
     dir.listFiles().orEmpty().filter { it.name.startsWith("video") && it.name != videoName }.forEach { it.delete() }
     val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, videoName)))
-    else loadPhotos(ctx, List(count) { Uri.fromFile(File(dir, "p$it.jpg")) })
+    else loadPhotos(ctx, List(count) { Uri.fromFile(File(dir, "p$it.jpg")) }).let {
+        // suratlaryň ýeri üýtgese-de, taslamanyň ekran ölçegi şol bir galýar
+        Media(it.uri, j.optDouble("mediaRatio", it.ratio.toDouble()).toFloat(), it.duration, it.photos)
+    }
     val list = j.getJSONArray("blocks")
     val blocks = List(list.length()) { n ->
         val b = list.getJSONObject(n)
@@ -149,7 +159,17 @@ fun loadProject(ctx: Context, id: String): Project {
             marks = b.optJSONArray("marks")?.let { a -> List(a.length()) { a.getLong(it) } },
         )
     }
+    val looks = j.optJSONArray("looks")?.let { a ->
+        List(a.length()) { n ->
+            val l = a.getJSONObject(n)
+            fun num(k: String) = l.getDouble(k).toFloat()
+            Look(num("zoom"), num("x"), num("y"), l.getInt("turn"), num("angle"), Back.valueOf(l.getString("back")),
+                if (l.has("trans")) Trans.valueOf(l.getString("trans")) else null,
+                if (l.has("transSec")) num("transSec") else null)
+        }
+    } ?: emptyList()
     val o = Options(
+        looks = looks, transSec = j.optDouble("transSec", 0.6).toFloat(),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
@@ -162,7 +182,7 @@ fun loadProject(ctx: Context, id: String): Project {
         musicVol = j.optDouble("musicVol", 1.0).toFloat(), fadeIn = j.optBoolean("fadeIn"), fadeOut = j.optBoolean("fadeOut"),
         // köne taslamalarda diňe "mute" bar
         videoVol = j.optDouble("videoVol", if (j.optBoolean("mute")) 0.0 else 1.0).toFloat(), trans = Trans.valueOf(j.getString("trans")), // köne taslamalarda hemme fotonyň wagty birmeňzeş ("seconds")
-        secs = j.optJSONArray("secs")?.let { a -> List(a.length()) { a.getInt(it) } } ?: List(count) { j.optInt("seconds", 3) },
+        secs = j.optJSONArray("secs")?.let { a -> List(a.length()) { a.getDouble(it).toFloat() } } ?: List(count) { j.optInt("seconds", 3).toFloat() },
     )
     return Project(media, blocks, o)
 }
