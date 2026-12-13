@@ -130,7 +130,8 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         .put("tracks", tracks).putOpt("voice", o.voice?.let { v ->
             val name = v.uri.lastPathSegment!!
             copy(v.uri, name)
-            JSONObject().put("file", name).put("len", v.len)
+            JSONObject().put("file", name).put("len", v.len).put("start", v.start).put("end", v.end)
+                .put("vol", o.voiceVol.toDouble()).put("in", o.voiceFadeIn.toDouble()).put("out", o.voiceFadeOut.toDouble())
         }).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
         .put("looks", JSONArray().also { a ->
             o.looks.forEach { l ->
@@ -142,7 +143,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
                     .put("contrast", l.contrast.toDouble()).put("sat", l.sat.toDouble()))
             }
         })
-        .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs.map { it.toDouble() }))
+        .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeInSec", o.fadeInSec.toDouble()).put("fadeOutSec", o.fadeOutSec.toDouble()).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs.map { it.toDouble() }))
     writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
     // artyk galan suratlar pozulýar (json ýazylandan soň)
     val keepPhotos = photoFiles.toSet()
@@ -216,7 +217,10 @@ fun loadProject(ctx: Context, id: String): Project {
         edgeIn = j.optBoolean("edgeIn"), edgeOut = j.optBoolean("edgeOut"),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         joins = j.optJSONArray("joins")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
-        voice = j.optJSONObject("voice")?.let { Track(Uri.fromFile(File(dir, it.getString("file"))), "Ses ýazgy", it.getLong("len")) },
+        voice = j.optJSONObject("voice")?.let { Track(Uri.fromFile(File(dir, it.getString("file"))), "Ses ýazgy", it.getLong("len"), it.optLong("start"), it.optLong("end")) },
+        voiceVol = j.optJSONObject("voice")?.optDouble("vol", 1.0)?.toFloat() ?: 1f,
+        voiceFadeIn = j.optJSONObject("voice")?.optDouble("in", 0.0)?.toFloat() ?: 0f,
+        voiceFadeOut = j.optJSONObject("voice")?.optDouble("out", 0.0)?.toFloat() ?: 0f,
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
                 val t = a.getJSONObject(n)
@@ -225,7 +229,7 @@ fun loadProject(ctx: Context, id: String): Project {
         } ?: if (j.has("music")) listOf( // köne taslamalarda diňe bir aýdym bar
             Track(Uri.fromFile(File(dir, j.getString("music"))), j.optString("musicName", "Aýdym"), j.optLong("musicLen"), j.optLong("musicStart"))
         ) else emptyList(),
-        musicVol = j.optDouble("musicVol", 1.0).toFloat(), fadeIn = j.optBoolean("fadeIn"), fadeOut = j.optBoolean("fadeOut"),
+        musicVol = j.optDouble("musicVol", 1.0).toFloat(), fadeIn = j.optBoolean("fadeIn"), fadeInSec = j.optDouble("fadeInSec", 2.0).toFloat(), fadeOutSec = j.optDouble("fadeOutSec", 2.0).toFloat(), fadeOut = j.optBoolean("fadeOut"),
         // köne taslamalarda diňe "mute" bar
         videoVol = j.optDouble("videoVol", if (j.optBoolean("mute")) 0.0 else 1.0).toFloat(), trans = Trans.valueOf(j.getString("trans")), // köne taslamalarda hemme fotonyň wagty birmeňzeş ("seconds")
         secs = j.optJSONArray("secs")?.let { a -> List(a.length()) { a.getDouble(it).toFloat() } } ?: List(count) { j.optInt("seconds", 3).toFloat() },
