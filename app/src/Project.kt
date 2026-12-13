@@ -17,6 +17,13 @@ fun listProjects(ctx: Context): List<Pair<String, String>> =
 
 fun deleteProject(ctx: Context, id: String) { File(root(ctx), id).deleteRecursively() }
 
+// ilki .tmp ýazylýar, doly bolansoň köne faýlyň ýerine geçýär
+private fun writeSafe(file: File, write: (java.io.FileOutputStream) -> Unit) {
+    val tmp = File(file.parentFile, "${file.name}.tmp")
+    tmp.outputStream().use { write(it); it.flush(); it.fd.sync() }
+    check(tmp.renameTo(file)) { "${file.name} ýazylmady" }
+}
+
 fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Options, rewritePhotos: Boolean = false) {
     val dir = File(root(ctx), id).apply { mkdirs() }
     // bir gezek göçürilýär; ýarym galan faýl ulanylmaz ýaly ilki .tmp
@@ -29,7 +36,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     if (m.photos == null) copy(m.uri, "video")
     else m.photos.forEachIndexed { i, b ->
         val f = File(dir, "p$i.jpg")
-        if (rewritePhotos || !f.exists()) f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        if (rewritePhotos || !f.exists()) writeSafe(f) { check(b.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
     }
     val music = o.music?.let {
         val own = it.scheme == "file" && it.path?.startsWith(dir.path) == true
@@ -49,13 +56,35 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         .put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
         .putOpt("music", music).put("musicName", o.musicName).put("musicLen", o.musicLen).put("musicStart", o.musicStart)
         .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs))
-    File(dir, "project.json").writeText(json.toString())
+    writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
+    // artyk galan suratlar pozulýar (json ýazylandan soň)
+    dir.listFiles().orEmpty().forEach { f ->
+        val oldPhoto = Regex("p(\\d+)\\.jpg").matchEntire(f.name)
+            ?.let { it.groupValues[1].toInt() >= (m.photos?.size ?: 0) } == true
+        if (oldPhoto) f.delete()
+    }
+}
+
+// hiç bir taslamada ulanylmaýan şriftler; bir taslama okalmasa, hiç zat pozulmaýar
+fun cleanFonts(ctx: Context, before: Long) {
+    runCatching {
+        val used = root(ctx).listFiles().orEmpty().map { File(it, "project.json") }.filter { it.exists() }
+            .flatMap { file ->
+                val blocks = JSONObject(file.readText()).getJSONArray("blocks")
+                List(blocks.length()) { blocks.getJSONObject(it).optString("font") }
+            }.toSet()
+        ctx.filesDir.listFiles().orEmpty()
+            .filter { it.name.startsWith("font_") && it.lastModified() < before && it.absolutePath !in used }
+            .forEach { it.delete() }
+    }
 }
 
 fun loadProject(ctx: Context, id: String): Project {
     val dir = File(root(ctx), id)
     val j = JSONObject(File(dir, "project.json").readText())
     val count = j.getInt("photos")
+    // çalşylan aýdymlar taslama açylanda pozulýar: açyk taslamada undo olary yzyna getirip biler
+    dir.listFiles().orEmpty().filter { it.name.startsWith("music") && it.name != j.optString("music") }.forEach { it.delete() }
     val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, "video")))
     else loadPhotos(ctx, List(count) { Uri.fromFile(File(dir, "p$it.jpg")) })
     val list = j.getJSONArray("blocks")
