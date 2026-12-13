@@ -9,10 +9,11 @@ val genManifest = file("build/gen/AndroidManifest.xml").apply {
     parentFile.mkdirs()
     writeText("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
 <application android:label="TextWideo" android:theme="@android:style/Theme.Material.NoActionBar">
-<activity android:name="com.beehepbe.textwideo.MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+<activity android:name="com.beehepbe.textwideo.MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity>
 <service android:name="com.beehepbe.textwideo.ExportService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/></application></manifest>""")
