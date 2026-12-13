@@ -70,6 +70,7 @@ data class Options(
     val tracks: List<Track> = emptyList(),
     val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
     val transSec: Float = 0.6f, val looks: List<Look> = emptyList(),
+    val edgeIn: Boolean = false, val edgeOut: Boolean = false, // wideonyn basynda/ahyrynda gara fade
 )
 
 fun outSize(m: Media, o: Options): Pair<Int, Int> {
@@ -88,6 +89,13 @@ private val mediaAudio = AudioAttributes.Builder()
 // taryhyň bir ädimi
 class Shot(val blocks: List<Style>, val o: Options, val media: Media) {
     fun same(x: Shot) = blocks == x.blocks && media === x.media && o.copy(res = 0) == x.o.copy(res = 0)
+}
+
+// taryhdaky durli suratlaryn sany (identity boyunca)
+fun distinctPhotos(shots: List<Shot>): Int {
+    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+    shots.forEach { sh -> sh.media.photos?.forEach { seen.add(it) } }
+    return seen.size
 }
 
 class Editor : ViewModel() {
@@ -154,15 +162,32 @@ fun loadVideo(ctx: Context, uri: Uri): Media {
     } finally { r.release() }
 }
 
-fun loadPhotos(ctx: Context, uris: List<Uri>): Media {
+// surat kop bolsa, her suratyn uzyn tarapy kicelyar: jemi yat ~100 MB-dan gecmez
+// total = taslamadaky suratlaryn jemi sany (goshulyanlar bilen)
+fun photoSide(total: Int): Float {
+    val pixels = 100_000_000f / 4f / maxOf(1, total)
+    return kotlin.math.sqrt(pixels / 0.6f).coerceIn(960f, 1920f)
+}
+
+fun loadPhotos(ctx: Context, uris: List<Uri>, total: Int = uris.size): Media {
+    val side = photoSide(total)
     val list = uris.map { uri ->
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val k = minOf(1f, 1920f / maxOf(info.size.width, info.size.height))
+            val k = minOf(1f, side / maxOf(info.size.width, info.size.height))
             d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
         }
     }
-    return Media(Uri.EMPTY, list[0].width.toFloat() / list[0].height, list.size * 3000L, list)
+    // ekran olcegi suratlaryn kopcilik ugry (dik/yatyk) boyunca; deň bolsa, birinji suratyn ugry
+    val tall = list.filter { it.height > it.width }
+    val wide = list.filter { it.height <= it.width }
+    val lead = when {
+        tall.size > wide.size -> tall
+        wide.size > tall.size -> wide
+        list[0].height > list[0].width -> tall
+        else -> wide
+    }.first()
+    return Media(Uri.EMPTY, lead.width.toFloat() / lead.height, list.size * 3000L, list)
 }
 
 // iki wideony biri-biriniň yzyna goşýar (täzeden kodlanýar); netijesi cache-de saklanýar
@@ -294,6 +319,16 @@ fun App() {
         val i = picked.coerceIn(0, maxOf(0, o.secs.lastIndex))
         time = photoShown(o, i)
     }
+    // suratlaryn jemi wagtyny aydymyn uzynlygyna denleyar; tekstler oz suratynda galyar
+    fun fitToMusic(equal: Boolean) {
+        if (media?.photos == null) return
+        val music = musicTotal(o)
+        if (music <= 0L) return
+        if (music / 100 < (MIN_SEC * 10).roundToInt() * o.secs.size)
+            Toast.makeText(ctx, "A\u00FDdym gaty gysga, her surat i\u0148 az ${secText(MIN_SEC)} s bol\u00FDar", Toast.LENGTH_LONG).show()
+        fitSeconds(o.secs, music, equal).forEachIndexed { i, v -> setSeconds(i, v) }
+        time = photoShown(o, picked.coerceIn(0, maxOf(0, o.secs.lastIndex)))
+    }
     fun removePhoto(i: Int) {
         val cur = media ?: return
         val list = cur.photos ?: return
@@ -331,11 +366,13 @@ fun App() {
             if (uris.size > room) Toast.makeText(ctx, "Iň köp $MAX_PHOTOS surat bolýar", Toast.LENGTH_SHORT).show()
             scope.launch {
                 loading = "Açylýar..."
-                runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, uris.take(room)) } }
+                runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, uris.take(room), old.size + minOf(room, uris.size)) } }
                     .onSuccess { added ->
                         val add = added.photos.orEmpty()
                         val at = insertAt.coerceIn(0, old.size)
-                        val ms = add.size * 3000L
+                        // taze suratlar saylanan suratyn wagtyny alyar (ya-da 3 s)
+                        val sec = o.secs.getOrElse(picked) { 3f }
+                        val ms = add.size * sec.ms()
                         val from = photoStart(o.secs, at)
                         val total = o.secs.totalMs()
                         // tekstler öz suratlary bilen galýar; başdan başlaýanlar başdan galýar
@@ -349,7 +386,7 @@ fun App() {
                         }
                         vm.photosRev++
                         sync = null
-                        o = o.copy(secs = o.secs.toMutableList().apply { addAll(at, List(add.size) { 3f }) },
+                        o = o.copy(secs = o.secs.toMutableList().apply { addAll(at, List(add.size) { sec }) },
                             looks = o.looksFor(old.size).toMutableList().apply { addAll(at, List(add.size) { Look() }) })
                         picked = at
                         time = photoShown(o, at)
@@ -365,7 +402,7 @@ fun App() {
     val swapPicker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
             loading = "Açylýar..."
-            runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, listOf(uri)) } }
+            runCatching { withContext(Dispatchers.IO) { loadPhotos(ctx, listOf(uri), media?.photos?.size ?: 1) } }
                 .onSuccess { next ->
                     val cur = media
                     val old = cur?.photos
@@ -744,6 +781,9 @@ fun App() {
         if (history.lastOrNull()?.same(cur) != true) {
             history.add(cur)
             if (history.size > 50) history.removeAt(0)
+            // pozulan we calsyrylan suratlar taryhda yygnanmasyn: artyk bitmap bolsa, in kone adimlar ayrylyar
+            val limit = (cur.media.photos?.size ?: 0) + 8
+            while (history.size > 2 && distinctPhotos(history) > limit) history.removeAt(0)
         }
     }
     LaunchedEffect(m, blocks.list, o) {
@@ -780,8 +820,9 @@ fun App() {
                 val (ow, oh) = outSize(m, o)
                 val editing = tab == Tab.TEXT
                 val adjusting = tab == Tab.CUT && m.photos != null && photoPage == 2
-                LaunchedEffect(adjusting, picked) {
-                    if (adjusting) { pause(); seek(photoShown(o, picked.coerceIn(0, maxOf(0, o.secs.lastIndex)))) }
+                val looking = adjusting || (tab == Tab.CUT && m.photos != null && photoPage == 4)
+                LaunchedEffect(looking, picked) {
+                    if (looking) { pause(); seek(photoShown(o, picked.coerceIn(0, maxOf(0, o.secs.lastIndex)))) }
                 }
                 if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BackButton(progress == null, ::close)
@@ -825,6 +866,7 @@ fun App() {
                                 }
                                 drawOverlay(c.nativeCanvas, size.width, size.height, shown, at)
                             }
+                            if (!looking && !editing) drawEdgeFade(c.nativeCanvas, size.width, size.height, edgeFade(o, duration, time))
                             if (sync == null && progress == null && blocks.selected)
                                 drawFrame(c.nativeCanvas, size.width, size.height, blocks.current, time, 14.dp.toPx(), editing)
                         }
@@ -898,6 +940,7 @@ fun App() {
                             var i = from
                             while (i != to) { val j = if (to > i) i + 1 else i - 1; movePhoto(i, j); i = j }
                         }, insert = { addPhoto(it) }, setAll = { setAll(it) }, swap = { swapPhoto(it) },
+                        fit = { fitToMusic(it) },
                     )
                     else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, ::previewCut) { a, b -> trim(a, b) }
                 }
@@ -905,10 +948,14 @@ fun App() {
                     AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
                 }
                 Tab.SIZE -> {
-                    SizePanel(o.ratio) { o = o.copy(ratio = it) }
+                    val list = m.photos
+                    val tall = list?.count { it.height > it.width } ?: 0
+                    val minor = minOf(tall, (list?.size ?: 0) - tall)
+                    val hint = if (minor > 0) "Suratlary\u0148 ugry gary\u015Fyk: $minor" + " surat be\u00FDleki ugurda we zolakly g\u00F6r\u00FCn\u00FD\u00E4r. \u00ABSurat\u00BB b\u00F6l\u00FCminde \u00ABBula\u015Fyk fon\u00BB \u00FDa-da \u00ABEkrany doldur\u00BB sa\u00FDlap bilersi\u0148iz." else null
+                    SizePanel(o.ratio, hint) { o = o.copy(ratio = it) }
                 }
                 Tab.SAVE -> {
-                    SavePanel(o.res, { o = o.copy(res = it) }) {
+                    SavePanel(o.res, { o = o.copy(res = it) }, { EdgeFadeRow(o) { n -> o = n } }) {
                         tab = null
                         val permission = android.Manifest.permission.POST_NOTIFICATIONS
                         if (android.os.Build.VERSION.SDK_INT >= 33 &&
