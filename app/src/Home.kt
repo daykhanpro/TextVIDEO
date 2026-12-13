@@ -37,7 +37,7 @@ fun HomeScreen(newVideo: () -> Unit, newPhoto: () -> Unit, open: (String) -> Uni
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("TextWideo", style = MaterialTheme.typography.headlineMedium)
         Button(newVideo, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.VIDEO); Spacer(Modifier.width(10.dp)); Text("Täze wideo") }
-        FilledTonalButton(newPhoto, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.PHOTO); Spacer(Modifier.width(10.dp)); Text("Täze foto (10 çenli)") }
+        FilledTonalButton(newPhoto, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.PHOTO); Spacer(Modifier.width(10.dp)); Text("Täze foto ($MAX_PHOTOS çenli)") }
         if (projects.isNotEmpty()) Text("Taslamalar", style = MaterialTheme.typography.titleMedium)
         projects.forEach { p ->
             val thumb by produceState<Bitmap?>(null, p.thumb?.path, p.thumb?.lastModified()) {
