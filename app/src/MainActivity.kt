@@ -2,6 +2,7 @@
 
 package com.beehepbe.textwideo
 
+import androidx.compose.ui.draw.clip
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -71,6 +72,7 @@ data class Options(
     val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
     val transSec: Float = 0.6f, val looks: List<Look> = emptyList(),
     val edgeIn: Boolean = false, val edgeOut: Boolean = false, // wideonyn basynda/ahyrynda gara fade
+    val joins: List<Long> = emptyList(), // goşulan wideolaryň birleşen ýerleri (faýl wagty, ms)
 )
 
 fun outSize(m: Media, o: Options): Pair<Int, Int> {
@@ -249,13 +251,15 @@ fun App() {
     var media by vm::media
     val blocks = vm.blocks
     var style by blocks::current
-    var playing by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
+    var stopAt by remember { mutableStateOf<Long?>(null) } // "Görmek" şu ýerde saklanýar
     val history = vm.history
     val future = remember { mutableStateListOf<Shot>() }
     var restored by remember { mutableStateOf<Shot?>(null) }
     var sync by remember { mutableStateOf<List<Long>?>(null) }
     var begin by remember { mutableLongStateOf(0) }
     var tab by remember { mutableStateOf<Tab?>(null) }
+    var full by remember { mutableStateOf(false) }
     var time by vm::time
     var o by vm::options
     val progress = Exporter.progress
@@ -311,7 +315,7 @@ fun App() {
         if (v == o.secs[i]) return
         retime(i, v.ms())
         o = o.copy(secs = o.secs.mapIndexed { x, sec -> if (x == i) v else sec })
-        time = photoShown(o, i)
+        if (!playing) time = photoShown(o, i) // oýnap durka plaýer bökmeýär
     }
     // hemme surata birmeňzeş wagt
     fun setAll(n: Float) {
@@ -348,7 +352,7 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
                     o = o.copy(from = 0, to = it.duration, secs = List(it.photos?.size ?: 0) { 3f }, looks = emptyList())
-                    blocks.reset(style.copy(text = "", start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
+                    blocks.reset(style.copy(text = "", start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = false; time = 0; vm.newId(); media = it
                 }
                 .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
             loading = null
@@ -429,8 +433,8 @@ fun App() {
             val end = if (b.end >= old) len else b.end.coerceIn(minOf(len, start + 500), len)
             b.copy(start = start, end = end, marks = b.marks?.takeIf { a -> a.all { it < len } })
         }
-        o = o.copy(from = 0, to = len)
-        sync = null; time = 0; playing = true
+        o = o.copy(from = 0, to = len, joins = emptyList())
+        sync = null; time = 0; playing = false
         media = next
     }
     val replace = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
@@ -475,8 +479,10 @@ fun App() {
                                 else if (b.start == 0L && b.marks == null) b.copy(end = (b.end + ms).coerceAtMost(total))
                                 else b.copy(start = b.start + ms, end = (b.end + ms).coerceAtMost(total), marks = b.marks?.map { it + ms })
                             }
-                            o = o.copy(from = 0, to = total)
-                            sync = null; time = 0; playing = true
+                            val rel = opts.joins.filter { it > opts.from && it < opts.to }.map { it - opts.from }
+                            o = o.copy(from = 0, to = total,
+                                joins = if (atEnd) rel + first else listOf(ms) + rel.map { it + ms })
+                            sync = null; time = 0; playing = false
                             media = merged
                         }
                         .onFailure { out.delete(); Exporter.message = "Wideo açylmady: ${it.message}" }
@@ -487,6 +493,58 @@ fun App() {
                 merger[0] = if (atEnd) mergeVideos(ctx, mine, added, cur.ratio, maxOf(opts.res, 720), out, ::finish)
                 else mergeVideos(ctx, added, mine, cur.ratio, maxOf(opts.res, 720), out, ::finish)
             } catch (e: Exception) { finish(e.message ?: "Başlamady"); return@launch }
+            val h = ProgressHolder()
+            while (merging) {
+                if (merger[0]?.getProgress(h) == Transformer.PROGRESS_STATE_AVAILABLE) mergePct = h.progress
+                delay(300)
+            }
+        }
+    }
+    // ortadan bölek aýyrmak: [a, b] aralygy (häzirki klipiň wagty), galan iki bölek birleşdirilýär
+    fun cutMiddle(a: Long, b: Long) {
+        val cur = media ?: return
+        if (cur.photos != null || merging) return
+        val opts = o
+        val old = opts.to - opts.from
+        if (a < 500 && old - b < 500) { Exporter.message = "Iň bolmanda 0.5 sekunt wideo galmaly"; return }
+        if (a < 500) { trim(opts.from + b, opts.to); return }
+        if (old - b < 500) { trim(opts.from, opts.from + a); return }
+        val out = File(ctx.cacheDir, "merge_${System.currentTimeMillis()}.mp4")
+        fun part(from: Long, to: Long) = clip(cur, opts.copy(from = from, to = to))
+        fun finish(error: String?) {
+            merging = false; merger[0] = null
+            if (error != null) { out.delete(); Exporter.message = "Bölek aýrylmady.\n\n$error"; return }
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { loadVideo(ctx, Uri.fromFile(out)) } }
+                    .onSuccess { merged ->
+                        val total = merged.duration
+                        fun map(t: Long) = (if (t <= a) t else if (t >= b) t - (b - a) else a).coerceIn(0L, total)
+                        // doly aýrylan bölegiň içindäki tekstler hem pozulýar
+                        val kept = blocks.list.filterNot { it.start >= a && it.end <= b }.map { t ->
+                            val start = if (t.start == 0L && t.marks == null) 0L else map(t.start).coerceAtMost(maxOf(0L, total - 500))
+                            val end = if (t.end >= old) total else map(t.end).coerceIn(minOf(total, start + 500), total)
+                            t.copy(start = start, end = end,
+                                marks = t.marks?.takeIf { x -> x.none { it > a && it < b } }?.map { map(it) })
+                        }
+                        blocks.list = kept.ifEmpty { listOf(style.copy(text = "", start = 0, end = total, marks = null)) }
+                        blocks.index = 0; blocks.selected = false
+                        val rel = opts.joins.filter { it > opts.from && it < opts.to }.map { it - opts.from }
+                        val seam = if (rel.any { it in a..b }) listOf(a) else emptyList()
+                        o = o.copy(from = 0, to = total,
+                            joins = (rel.filter { it < a } + seam + rel.filter { it > b }.map { it - (b - a) })
+                                .filter { it > 0 && it < total }.distinct())
+                        sync = null; time = 0; playing = false
+                        media = merged
+                    }
+                    .onFailure { out.delete(); Exporter.message = "Wideo açylmady: ${it.message}" }
+            }
+        }
+        merging = true; mergePct = 0
+        try {
+            merger[0] = mergeVideos(ctx, part(opts.from, opts.from + a), part(opts.from + b, opts.to),
+                cur.ratio, maxOf(opts.res, 1080), out, ::finish)
+        } catch (e: Exception) { finish(e.message ?: "Başlamady"); return }
+        scope.launch {
             val h = ProgressHolder()
             while (merging) {
                 if (merger[0]?.getProgress(h) == Transformer.PROGRESS_STATE_AVAILABLE) mergePct = h.progress
@@ -561,12 +619,20 @@ fun App() {
 
     val player = remember(m) {
         if (m == null || m.photos != null) null else ExoPlayer.Builder(ctx).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
+            repeatMode = Player.REPEAT_MODE_OFF // ahyrynda saklanýar
             setAudioAttributes(mediaAudio, true) // audio focus
+            setHandleAudioBecomingNoisy(true) // nauşnik aýrylsa pauza
+            val p = this
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    p.pause()
+                    Toast.makeText(ctx, "Wideo oýnalmady: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+                }
+            })
         }
     }
     LaunchedEffect(player, o.from, o.to) {
-        if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time); player.play() }
+        if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time) }
     }
     LaunchedEffect(player, o.videoVol) { player?.volume = o.videoVol }
     val photoMode = m?.photos != null
@@ -581,12 +647,19 @@ fun App() {
                 MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clip.build()).build()
             })
             repeatMode = Player.REPEAT_MODE_ALL
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    Toast.makeText(ctx, "Aýdym oýnalmady: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+                }
+            })
             // wideoda focus-y wideo pleýeri dolandyrýar; ikisi bir wagtda sorasa, biri-birini saklaýar
             if (photoMode) {
                 setAudioAttributes(mediaAudio, true)
+                setHandleAudioBecomingNoisy(true)
                 addListener(object : Player.Listener {
                     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) playing = false
+                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) playing = false
                     }
                 })
             }
@@ -616,7 +689,6 @@ fun App() {
             p.prepare()
             p.seekTo(0)
             time = 0
-            p.play()
         }
     }
     fun replaceVideo() { player?.pause(); replace.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
@@ -630,7 +702,7 @@ fun App() {
                 if (wasPlaying[0] && m != null) {
                     wasPlaying[0] = false
                     if (player != null) player.play()
-                    else { begin = System.currentTimeMillis() - time; playing = true }
+                    else { begin = System.currentTimeMillis(); playing = true }
                 }
             }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
@@ -643,36 +715,81 @@ fun App() {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    var isOn by remember { mutableStateOf(false) } // düwmäniň nyşany üçin
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(isOn, m != null) {
+        view.keepScreenOn = isOn && m != null // oýnap durka ekran öçmeýär
+        onDispose { view.keepScreenOn = false }
+    }
+    DisposableEffect(full) {
+        val bars = androidx.core.view.WindowCompat.getInsetsController((ctx as ComponentActivity).window, view)
+        val types = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+        if (full) bars.hide(types)
+        onDispose { if (full) bars.show(types) }
+    }
+    LaunchedEffect(tab, m == null) { if (tab != null || m == null) full = false }
     LaunchedEffect(player, duration, song) {
-        begin = System.currentTimeMillis() - if (player == null) time.coerceIn(0L, maxOf(0L, duration - 1)) else 0L
+        begin = System.currentTimeMillis()
         while (duration > 0) {
             withFrameMillis { }
-            if (player != null) time = player.currentPosition
-            else if (playing) time = (System.currentTimeMillis() - begin) % duration
+            val now = System.currentTimeMillis()
+            if (player != null) {
+                time = player.currentPosition
+                if (player.playbackState == Player.STATE_ENDED && player.playWhenReady) {
+                    // söz sazlamasynda öňki ýaly başa dolanýar, galan ýagdaýda pauza
+                    if (sync != null) player.seekTo(0) else player.pause()
+                }
+            } else if (playing) {
+                val t = time + (now - begin)
+                val stop = stopAt
+                if (stop != null && t >= stop) { time = stop - 1; playing = false; stopAt = null }
+                else if (t < duration) time = t
+                else if (sync != null) time = 0
+                else { time = duration - 1; playing = false }
+            }
+            begin = now
+            isOn = player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } ?: playing
             song?.let {
                 it.volume = o.musicVol * fadeGain(time, duration, o)
                 val on = player?.isPlaying ?: (m != null && playing)
                 if (it.playWhenReady != on) it.playWhenReady = on
                 val all = spans.sum()
-                if (all > 100 && spans.all { s -> s > 100 }) {
+                // bufer doldurylýarka täzeden böküdilmeýär
+                if (all > 100 && spans.all { s -> s > 100 } && it.playbackState != Player.STATE_BUFFERING) {
                     var r = time % all
+                    val have = spans.take(it.currentMediaItemIndex).sum() + it.currentPosition
+                    val diff = kotlin.math.abs(have - r).let { d -> minOf(d, kotlin.math.abs(all - d)) }
                     var idx = 0
                     while (idx < spans.lastIndex && r >= spans[idx]) { r -= spans[idx]; idx++ }
-                    if (it.currentMediaItemIndex != idx || kotlin.math.abs(it.currentPosition - r) > 300) it.seekTo(idx, r)
+                    // oýnap durka diňe uly tapawut düzedilýär (ses kesilmez), pauzada bolsa takyk
+                    if (diff > (if (on) 1000 else 100)) it.seekTo(idx, r)
                 }
             }
         }
     }
     fun seek(t: Long) {
+        stopAt = null
         time = t
-        if (player != null) player.seekTo(t) else begin = System.currentTimeMillis() - t
+        if (player != null) player.seekTo(t) else begin = System.currentTimeMillis()
     }
     fun pause() {
         if (player != null) player.pause() else playing = false
     }
     fun toggle() {
-        if (player != null) { if (player.isPlaying) player.pause() else player.play() }
-        else { begin = System.currentTimeMillis() - time; playing = !playing }
+        stopAt = null
+        val atEnd = time >= duration - 100
+        if (player != null) {
+            if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) player.pause()
+            else {
+                if (atEnd || player.playbackState == Player.STATE_ENDED) seek(0)
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.play()
+            }
+        } else {
+            if (!playing && atEnd) seek(0)
+            begin = System.currentTimeMillis()
+            playing = !playing
+        }
     }
     fun startSync() {
         val t = style
@@ -797,7 +914,7 @@ fun App() {
             runCatching { withContext(Dispatchers.IO) { loadProject(ctx, key) } }
                 .onSuccess {
                     vm.use(key); o = it.options; blocks.index = 0; blocks.list = it.blocks; blocks.selected = false
-                    history.clear(); future.clear(); sync = null; playing = true; time = 0; media = it.media
+                    history.clear(); future.clear(); sync = null; playing = false; time = 0; media = it.media
                 }
                 .onFailure { Exporter.message = "Taslama açylmady: ${it.message}" }
             loading = null
@@ -809,7 +926,7 @@ fun App() {
         tab = null; sync = null; blocks.selected = false; history.clear(); future.clear(); media = null; o = Options()
     }
     BackHandler(m != null) {
-        if (tab != null) tab = null else if (sync != null) sync = null else if (progress == null) close()
+        if (full) full = false else if (tab != null) tab = null else if (sync != null) sync = null else if (progress == null) close()
     }
     Scaffold { pad ->
         Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding(),
@@ -824,7 +941,7 @@ fun App() {
                 LaunchedEffect(looking, picked) {
                     if (looking) { pause(); seek(photoShown(o, picked.coerceIn(0, maxOf(0, o.secs.lastIndex)))) }
                 }
-                if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!editing && !full) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BackButton(progress == null, ::close)
                     Spacer(Modifier.weight(1f))
                     ExportButton(progress == null && sync == null) { tab = Tab.SAVE }
@@ -871,16 +988,35 @@ fun App() {
                                 drawFrame(c.nativeCanvas, size.width, size.height, blocks.current, time, 14.dp.toPx(), editing)
                         }
                     }
-                }
-                }
-                if (!editing) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircleIcon(Ic.UNDO, "Yza al", size = 40.dp, enabled = history.isNotEmpty() && progress == null && sync == null, onClick = ::undo)
-                    CircleIcon(Ic.REDO, "Gaýtala", size = 40.dp, enabled = future.isNotEmpty() && progress == null && sync == null, onClick = ::redo)
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircleIcon(Ic.PLAY_PAUSE, "Oýnat", Color(0xFF7C5CFF), 44.dp, onClick = ::toggle)
-                            Text("  %.1f / %.1f".format(time / 1000f, duration / 1000f))
+                    if (!isOn && !editing && !(tab == Tab.CUT && m.photos != null) && !blocks.selected && sync == null && progress == null)
+                        Box(Modifier.align(Alignment.Center)) {
+                            CircleIcon(Ic.PLAY, "Oýnat", Color(0x99000000), 68.dp)
                         }
+                }
+                }
+                if (!editing) {
+                    val end = maxOf(1L, duration - 1)
+                    // wagt çyzygy gizlenende kiçi slaýder
+                    if (full || (tab != null && !(tab == Tab.CUT && m.photos != null)))
+                        androidx.compose.material3.Slider(
+                            value = time.coerceIn(0L, end).toFloat(),
+                            onValueChange = { pause(); seek(it.toLong()) },
+                            valueRange = 0f..end.toFloat(),
+                            enabled = sync == null && progress == null,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(32.dp))
+                    Text("${clock(time)} / ${clock(duration)}")
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        val free = sync == null && progress == null
+                        fun jump(t: Long) { seek(t.coerceIn(0L, end)) }
+                        if (!full) CircleIcon(Ic.UNDO, "Yza al", size = 34.dp, enabled = history.isNotEmpty() && free, onClick = ::undo)
+                        if (!full) CircleIcon(Ic.REDO, "Gaýtala", size = 34.dp, enabled = future.isNotEmpty() && free, onClick = ::redo)
+                        CircleIcon(Ic.TO_START, "Başyna", size = 34.dp, enabled = free, onClick = { jump(0) })
+                        CircleIcon(Ic.BACK5, "5 sekunt yza", size = 34.dp, enabled = free, onClick = { jump(time - 5000) })
+                        CircleIcon(if (isOn) Ic.PAUSE else Ic.PLAY, if (isOn) "Pauza" else "Oýnat", Color(0xFF7C5CFF), 44.dp, onClick = ::toggle)
+                        CircleIcon(Ic.FWD5, "5 sekunt öňe", size = 34.dp, enabled = free, onClick = { jump(time + 5000) })
+                        CircleIcon(if (full) Ic.EXIT_FULL else Ic.FULL, if (full) "Kiçelt" else "Doly ekran", size = 34.dp,
+                            onClick = { tab = null; full = !full })
                     }
                 }
                 val marks = sync
@@ -900,20 +1036,34 @@ fun App() {
                 }
                 val current = tab
                 val photoPanel = current == Tab.CUT && m.photos != null
-                if (current == null || photoPanel) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
-                        if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds)
+                if (!full && (current == null || photoPanel)) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
+                        if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds, playing = isOn) { from, to ->
+                            var i = from
+                            while (i != to) { val j = if (to > i) i + 1 else i - 1; movePhoto(i, j); i = j }
+                        }
                 if (current == null) {
-                    if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
-                        Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
-                            Column(Modifier.width(76.dp).clickable(enabled = progress == null) {
-                                if (t == Tab.TEXT) addText()
-                                else if (t == Tab.CUT && m.photos != null) pickOne(photoAt(o.secs, time))
-                                else tab = t
-                            }.padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircleIcon(if (t == Tab.CUT && m.photos != null) Ic.TIMER else t.icon, t.title,
-                                    androidx.compose.ui.graphics.Color(t.color), 48.dp)
-                                Text(if (t == Tab.CUT && m.photos != null) "Wagt" else t.title, color = androidx.compose.ui.graphics.Color(t.color), style = MaterialTheme.typography.labelSmall)
+                    if (sync == null && !full) Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 3.dp, shadowElevation = 10.dp) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                            Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
+                                val timer = t == Tab.CUT && m.photos != null
+                                val color = androidx.compose.ui.graphics.Color(t.color)
+                                Column(Modifier.weight(1f)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                                    .clickable(enabled = progress == null) {
+                                        if (t == Tab.TEXT) addText()
+                                        else if (timer) pickOne(photoAt(o.secs, time))
+                                        else tab = t
+                                    }.padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    LineIcon(if (timer) Ic.TIMER else t.icon,
+                                        if (progress == null) color else androidx.compose.ui.graphics.Color.Gray, 24.dp)
+                                    Text(if (timer) "Wagt" else t.title, Modifier.padding(top = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -934,7 +1084,7 @@ fun App() {
                         m.photos, picked, o, photoPage, { photoPage = it },
                         pick = { pickOne(it) }, setSeconds = { i, n -> setSeconds(i, n) },
                         remove = { removePhoto(it) }, change = { o = it },
-                        preview = { i -> seek(maxOf(0L, photoStart(o.secs, i) - 700)); playing = true },
+                        preview = { i -> seek(maxOf(0L, photoStart(o.secs, i) - 700)); stopAt = photoStart(o.secs, i + 1); playing = true },
                         // uzaga süýrelse, goňşy bilen ädimme-ädim çalşylýar: tekstler öz suratynda galýar
                         move = { from, to ->
                             var i = from
@@ -942,7 +1092,7 @@ fun App() {
                         }, insert = { addPhoto(it) }, setAll = { setAll(it) }, swap = { swapPhoto(it) },
                         fit = { fitToMusic(it) },
                     )
-                    else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, ::previewCut) { a, b -> trim(a, b) }
+                    else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, { x, y -> pause(); cutMiddle(x, y) }, { t -> pause(); seek(t) }, ::previewCut) { a, b -> trim(a, b) }
                 }
                 Tab.SOUND -> {
                     AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
@@ -955,7 +1105,7 @@ fun App() {
                     SizePanel(o.ratio, hint) { o = o.copy(ratio = it) }
                 }
                 Tab.SAVE -> {
-                    SavePanel(o.res, { o = o.copy(res = it) }, { EdgeFadeRow(o) { n -> o = n } }) {
+                    SavePanel(o.res, estimateMb(m, o, duration), { o = o.copy(res = it) }, { EdgeFadeRow(o) { n -> o = n } }) {
                         tab = null
                         val permission = android.Manifest.permission.POST_NOTIFICATIONS
                         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -977,7 +1127,7 @@ fun App() {
             confirmButton = {})
     }
     if (merging) AlertDialog(onDismissRequest = {},
-        title = { Text("Wideolar birleşdirilýär") },
+        title = { Text("Wideo taýýarlanýar") },
         text = { Column { LinearProgressIndicator({ mergePct / 100f }, Modifier.fillMaxWidth()); Text("$mergePct%") } },
         confirmButton = { TextButton({ merger[0]?.cancel(); merging = false; merger[0] = null }) { Text("Ýatyr") } })
 
@@ -1008,3 +1158,6 @@ fun App() {
             })
     }
 }
+
+private fun clock(ms: Long): String = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
+
