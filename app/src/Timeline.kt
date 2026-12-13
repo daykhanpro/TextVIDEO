@@ -113,7 +113,7 @@ fun Timeline(
     val resizeNow by rememberUpdatedState(onResize)
     // süýrelýän gyra: (surat, täze sekunt); barmak göterilende ýazylýar
     var resize by remember { mutableStateOf<Pair<Int, Float>?>(null) }
-    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * rowHeight(layout.shown)).dp).pointerInput(length, enabled, secs) {
+    Canvas(Modifier.fillMaxWidth().height((88 + layout.shown * rowHeight(layout.shown)).dp).pointerInput(length, enabled, secs) {
         if (!enabled) return@pointerInput
         val textTop = 70.dp.toPx()
         val near = 20.dp.toPx()
@@ -127,7 +127,7 @@ fun Timeline(
             fun px(t: Long) = size.width / 2f + (t - now) * pps / 1000
             // wideo zolagynyň başyndaky "+" düwmesi
             val tile = 48.dp.toPx()
-            val plusLeft = px(0L) - tile - 10.dp.toPx()
+            val plusLeft = 16.dp.toPx() // "+" çepde durýar
             val addTap = addNow != null && at.y in 18.dp.toPx()..(18.dp.toPx() + tile) && at.x in plusLeft..(plusLeft + tile)
             val plan = makePlan(blocks.list, blocks.index)
             val rowH = rowHeight(plan.shown).dp.toPx()
@@ -278,7 +278,7 @@ fun Timeline(
         val step = listOf(1, 2, 5, 10, 30, 60).firstOrNull { it * pps >= 56.dp.toPx() } ?: 60
         var sec = maxOf(0L, (now - (mid * 1000 / pps).toLong()) / 1000 / step - 1) * step
         while (sec * 1000L <= length && px(sec * 1000L) < size.width) {
-            canvas.drawText("%02d:%02d".format(sec / 60, sec % 60), px(sec * 1000L), 12.dp.toPx(), ink)
+            canvas.drawText("%02d:%02d".format(sec / 60, sec % 60), px(sec * 1000L), size.height - 4.dp.toPx(), ink)
             sec += step
         }
 
@@ -344,9 +344,13 @@ fun Timeline(
             }
         }
 
+        // klipiň daşyndaky ak çarçuwa
+        drawRect(Color.White, Offset(begin, top), Size(end - begin, tile),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+
         // "+" : täze surat goşmak
         if (onAdd != null) {
-            val left = begin - tile - 10.dp.toPx()
+            val left = 16.dp.toPx()
             drawCircle(Color(0xFFFF4D6A), tile / 2, Offset(left + tile / 2, top + tile / 2))
             val cx = left + tile / 2
             val cy = top + tile / 2
