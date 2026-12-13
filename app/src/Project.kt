@@ -127,7 +127,11 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).put("files", JSONArray(photoFiles)).putOpt("video", video).put("blocks", list)
         .put("mediaRatio", m.ratio.toDouble()).put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to).put("joins", JSONArray(o.joins))
-        .put("tracks", tracks).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
+        .put("tracks", tracks).putOpt("voice", o.voice?.let { v ->
+            val name = v.uri.lastPathSegment!!
+            copy(v.uri, name)
+            JSONObject().put("file", name).put("len", v.len)
+        }).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
         .put("looks", JSONArray().also { a ->
             o.looks.forEach { l ->
                 a.put(JSONObject().put("zoom", l.zoom.toDouble()).put("x", l.x.toDouble()).put("y", l.y.toDouble())
@@ -212,6 +216,7 @@ fun loadProject(ctx: Context, id: String): Project {
         edgeIn = j.optBoolean("edgeIn"), edgeOut = j.optBoolean("edgeOut"),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         joins = j.optJSONArray("joins")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
+        voice = j.optJSONObject("voice")?.let { Track(Uri.fromFile(File(dir, it.getString("file"))), "Ses ýazgy", it.getLong("len")) },
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
                 val t = a.getJSONObject(n)
