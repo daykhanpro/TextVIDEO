@@ -29,14 +29,16 @@ fun PhotoPanel(
     list: List<Bitmap>, picked: Int, o: Options, page: Int, setPage: (Int) -> Unit,
     pick: (Int) -> Unit, setSeconds: (Int, Float) -> Unit, remove: (Int) -> Unit, change: (Options) -> Unit, preview: (Int) -> Unit,
     move: (Int, Int) -> Unit, insert: (Int) -> Unit, setAll: (Float) -> Unit, swap: (Int) -> Unit,
+    fit: (Boolean) -> Unit,
 ) {
     val i = picked.coerceIn(0, list.lastIndex)
     val sec = o.secs.getOrElse(i) { 3f }
     var ask by remember { mutableStateOf(false) }
     var del by remember { mutableStateOf(false) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("Wagt", "Tertip", "Surat", "Geçiş").forEachIndexed { x, name -> FilterChip(page == x, { setPage(x) }, { Text(name) }) }
+        listOf("Wagt", "Tertip", "Surat", "Geçiş", "Effekt").forEachIndexed { x, name -> FilterChip(page == x, { setPage(x) }, { Text(name) }) }
     }
+    if (page != 1) PhotoStrip(list, i, pick)
     when (page) {
         0 -> {
             Text("${i + 1}-nji suratyň wagty: ${secText(sec)} s")
@@ -49,6 +51,7 @@ fun PhotoPanel(
             OutlinedButton({ setAll(sec) }, Modifier.fillMaxWidth(), enabled = o.secs.any { it != sec }) {
                 Text("Hemme surata ${secText(sec)} s ber")
             }
+            FitMusicRow(o, fit)
         }
         1 -> {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -77,7 +80,7 @@ fun PhotoPanel(
                 Text("Fony hemme surata ulan")
             }
         }
-        else -> if (i == 0) Text("Birinji suratda geçiş ýok, başga surat saýlaň") else {
+        3 -> if (i == 0) { Text("Birinji suratda geçiş ýok, başga surat saýlaň"); EdgeFadeRow(o, change) } else {
             val l = o.look(i)
             val type = o.transOf(i)
             val length = o.transSecOf(i)
@@ -95,6 +98,7 @@ fun PhotoPanel(
                 }) { Text("Hemmesine ulan") }
             }
         }
+        else -> EffectPanel(o, i, list.size, change, preview)
     }
     if (ask) {
         var input by remember { mutableStateOf(secText(sec)) }
@@ -207,8 +211,9 @@ fun CutPanel(o: Options, length: Long, replace: () -> Unit, addStart: () -> Unit
 }
 
 @Composable
-fun SizePanel(ratio: Float, set: (Float) -> Unit) {
+fun SizePanel(ratio: Float, hint: String? = null, set: (Float) -> Unit) {
     Text("Ekran ölçegi")
+    if (hint != null) Text(hint, style = MaterialTheme.typography.labelSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("Asyl" to 0f, "9:16" to 9f / 16, "1:1" to 1f, "16:9" to 16f / 9).forEach { (name, r) ->
             FilterChip(ratio == r, { set(r) }, { Text(name) })
@@ -217,10 +222,11 @@ fun SizePanel(ratio: Float, set: (Float) -> Unit) {
 }
 
 @Composable
-fun SavePanel(res: Int, setRes: (Int) -> Unit, save: () -> Unit) {
+fun SavePanel(res: Int, setRes: (Int) -> Unit, edge: @Composable () -> Unit, save: () -> Unit) {
     Text("Hili")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(360, 480, 720, 1080).forEach { q -> FilterChip(res == q, { setRes(q) }, { Text("${q}p") }) }
     }
+    edge()
     Button(save, Modifier.fillMaxWidth()) { Text("Wideony sakla") }
 }
