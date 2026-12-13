@@ -69,10 +69,11 @@ class Media(val uri: Uri, val ratio: Float, val duration: Long, val photos: List
 data class Options(
     val ratio: Float = 0f, val res: Int = 720, val from: Long = 0, val to: Long = 0,
     val tracks: List<Track> = emptyList(),
-    val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
+    val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val fadeInSec: Float = 2f, val fadeOutSec: Float = 2f, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
     val transSec: Float = 0.6f, val looks: List<Look> = emptyList(),
     val edgeIn: Boolean = false, val edgeOut: Boolean = false, // wideonyn basynda/ahyrynda gara fade
     val voice: Track? = null, // mikrofondan ýazylan ses
+    val voiceVol: Float = 1f, val voiceFadeIn: Float = 0f, val voiceFadeOut: Float = 0f,
     val joins: List<Long> = emptyList(), // goşulan wideolaryň birleşen ýerleri (faýl wagty, ms)
 )
 
@@ -262,6 +263,13 @@ fun App() {
     var tab by remember { mutableStateOf<Tab?>(null) }
     var full by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
+    var picked1 by remember { mutableIntStateOf(0) } // saýlanan aýdym, -1 = ses ýazgy
+    var editSong by remember { mutableStateOf(false) }
+    var recScreen by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<Track?>(null) } // entek tassyklanmadyk ýazgy
+    var count by remember { mutableIntStateOf(0) }
+    var wait3 by remember { mutableStateOf(false) }
+    val countJob = remember { arrayOfNulls<Job>(1) }
     val voiceRec = remember { VoiceRecorder() }
     var time by vm::time
     var o by vm::options
@@ -999,7 +1007,7 @@ fun App() {
                         }
                 }
                 }
-                if (!editing && (full || tab != Tab.SIZE)) {
+                if (!editing && (full || (tab != Tab.SIZE && !(tab == Tab.SOUND && (editSong || recScreen))))) {
                     val end = maxOf(1L, duration - 1)
                     // wagt çyzygy gizlenende kiçi slaýder
                     if (full || (tab != null && tab != Tab.SOUND && !(tab == Tab.CUT && m.photos != null)))
@@ -1045,16 +1053,16 @@ fun App() {
                 }
                 val current = tab
                 val photoPanel = current == Tab.CUT && m.photos != null
-                VoiceSync(o.voice, { isOn && !recording }, { time })
+                VoiceSync(if (recScreen) draft else o.voice, { isOn && !recording }, { time }) { voiceGain(time, minOf(o.voice?.span ?: duration, duration), o) }
                 fun stopRecording() {
                     if (!recording) return
                     recording = false
                     pause()
-                    voiceRec.stop()?.let { o = o.copy(voice = it) }
+                    voiceRec.stop()?.let { draft = it }
                 }
                 val strip: @Composable () -> Unit = {
                 if (!full && (current == null || photoPanel || current == Tab.SOUND)) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
-                        if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds, playing = isOn) { from, to ->
+                        if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds, playing = isOn, recorded = if (!recScreen) 0L else if (recording) time else draft?.span ?: 0L) { from, to ->
                             var i = from
                             while (i != to) { val j = if (to > i) i + 1 else i - 1; movePhoto(i, j); i = j }
                         }
@@ -1091,22 +1099,53 @@ fun App() {
                     LaunchedEffect(recording, isOn) {
                         if (recording) { if (isOn) voiceRec.started = true else if (voiceRec.started) stopRecording() }
                     }
-                    DisposableEffect(Unit) { onDispose { stopRecording() } }
-                    SoundButtons(recording, o.tracks.size < 5, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }) {
-                        if (recording) stopRecording()
-                        else {
+                    DisposableEffect(Unit) { onDispose { countJob[0]?.cancel(); count = 0; stopRecording(); draft = null; recScreen = false } }
+                    if (o.tracks.isEmpty()) picked1 = -1
+                    val has = if (picked1 < 0) o.voice != null else picked1 < o.tracks.size
+                    if (!has) editSong = false
+                    if (recScreen) {
+                        fun leave() { countJob[0]?.cancel(); count = 0; stopRecording(); pause(); draft = null; recScreen = false }
+                        fun begin() {
                             pause(); seek(0)
-                            if (voiceRec.start(ctx)) { recording = true; toggle() }
+                            if (voiceRec.start(ctx)) { draft = null; recording = true; toggle() }
                             else Exporter.message = "Ses ýazyp bolmady"
                         }
+                        RecordPanel(recording, count, wait3, { wait3 = !wait3 }, {
+                            if (recording) stopRecording()
+                            else if (count > 0) { countJob[0]?.cancel(); count = 0 }
+                            else if (wait3) countJob[0] = scope.launch {
+                                for (n in 3 downTo 1) { count = n; delay(1000) }
+                                count = 0; begin()
+                            }
+                            else begin()
+                        }, { leave() }, { pause(); draft = null; seek(0) }, {
+                            draft?.let { o = o.copy(voice = it, voiceVol = 1f, voiceFadeIn = 0f, voiceFadeOut = 0f); picked1 = -1 }
+                            leave()
+                        })
+                        strip()
+                    } else if (editSong) {
+                        SongEditor(o, picked1, duration, { o = it }) { editSong = false }
+                    } else {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
+                    SoundButtons(recording, o.tracks.size < 5, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }) {
+                        pause(); seek(0); draft = null; recScreen = true
                     }
-                    strip()
-                    Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                        if (o.voice != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Ses ýazgy: ${clock(o.voice!!.len)}", Modifier.weight(1f))
-                            TextButton({ o = o.copy(voice = null) }) { Text("Poz") }
+                    // saýlanan sesi redaktirlemek we pozmak
+                    if (o.tracks.isNotEmpty() || o.voice != null) {
+                        if (picked1 >= o.tracks.size) picked1 = 0
+                        SoundAction(Ic.PENCIL, "REDAKTIRLE", has && !recording) { pause(); editSong = true }
+                        SoundAction(Ic.TRASH, "POZ", !recording && (has || o.voice != null)) {
+                            if (picked1 >= 0 && has) o = o.copy(tracks = o.tracks.filterIndexed { x, _ -> x != picked1 })
+                            else o = o.copy(voice = null)
+                            picked1 = if (o.tracks.isEmpty()) -1 else 0
                         }
-                        AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
+                    }
+                    }
+                    SoundLane(o, time, duration, picked1) { picked1 = it }
+                    strip()
+                    if (m.photos == null) Box(Modifier.padding(horizontal = 16.dp)) {
+                        Volume("Wideonyň sesi", o.videoVol) { o = o.copy(videoVol = it) }
+                    }
                     }
                 }
                 else Surface(tonalElevation = 3.dp) {
@@ -1138,7 +1177,7 @@ fun App() {
                     else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, { x, y -> pause(); cutMiddle(x, y) }, { t -> pause(); seek(t) }, ::previewCut) { a, b -> trim(a, b) }
                 }
                 Tab.SOUND -> {
-                    AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
+                    // ses bölümi ýokarda aýratyn çyzylýar
                 }
                 Tab.SIZE -> {
                     val list = m.photos
