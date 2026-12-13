@@ -11,9 +11,25 @@ class Project(val media: Media, val blocks: List<Style>, val options: Options)
 
 private fun root(ctx: Context) = File(ctx.filesDir, "projects").apply { mkdirs() }
 
-fun listProjects(ctx: Context): List<Pair<String, String>> =
+class ProjectInfo(val id: String, val name: String?, val date: String, val thumb: File?)
+
+fun listProjects(ctx: Context): List<ProjectInfo> =
     root(ctx).listFiles().orEmpty().filter { File(it, "project.json").exists() }.sortedByDescending { it.name }
-        .map { it.name to java.text.SimpleDateFormat("dd.MM.yyyy HH:mm").format(java.util.Date(it.name.toLong())) }
+        .map { dir ->
+            ProjectInfo(
+                dir.name,
+                runCatching { File(dir, "name.txt").readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() },
+                java.text.SimpleDateFormat("dd.MM.yyyy HH:mm").format(java.util.Date(dir.name.toLong())),
+                dir.listFiles().orEmpty().firstOrNull { it.name.startsWith("thumb_") && it.extension == "jpg" },
+            )
+        }
+
+// taslama ady aýratyn faýlda saklanýar; boş at berilse, sene görkezilýär
+fun renameProject(ctx: Context, id: String, name: String) {
+    val f = File(File(root(ctx), id), "name.txt")
+    val n = name.trim()
+    if (n.isEmpty()) f.delete() else f.writeText(n)
+}
 
 fun deleteProject(ctx: Context, id: String) { File(root(ctx), id).deleteRecursively() }
 
@@ -33,28 +49,55 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
         check(tmp.renameTo(File(dir, name)))
     }
-    if (m.photos == null) copy(m.uri, "video")
-    else m.photos.forEachIndexed { i, b ->
+    // wideo çalşylsa, köne faýl galýar (undo üçin); atlary uri-den alynýar
+    val video = if (m.photos != null) null else {
+        val own = m.uri.scheme == "file" && m.uri.path?.startsWith(dir.path) == true
+        val name = if (own) m.uri.lastPathSegment!! else "video_${Integer.toHexString(m.uri.toString().hashCode())}"
+        copy(m.uri, name)
+        name
+    }
+    if (video == null) m.photos!!.forEachIndexed { i, b ->
         val f = File(dir, "p$i.jpg")
         if (rewritePhotos || !f.exists()) writeSafe(f) { check(b.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
     }
-    val music = o.music?.let {
-        val own = it.scheme == "file" && it.path?.startsWith(dir.path) == true
-        val name = if (own) it.lastPathSegment!! else "music${it.toString().hashCode()}"
-        copy(it, name)
-        name
+    // taslamalar sanawy üçin kiçi surat: wideonyň ilkinji kadry ýa-da ilkinji foto
+    runCatching {
+        val thumbName = "thumb_${video ?: "photo"}.jpg"
+        val f = File(dir, thumbName)
+        if (!f.exists() || (video == null && rewritePhotos)) {
+            val bmp: Bitmap? = if (video == null) m.photos!!.first().let { b ->
+                val k = minOf(1f, 240f / maxOf(b.width, b.height))
+                Bitmap.createScaledBitmap(b, (b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), true)
+            } else {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(File(dir, video).path)
+                    r.getScaledFrameAtTime(o.from * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                } finally { r.release() }
+            }
+            if (bmp != null) writeSafe(f) { check(bmp.compress(Bitmap.CompressFormat.JPEG, 80, it)) }
+        }
+        if (f.exists()) dir.listFiles().orEmpty().filter { it.name.startsWith("thumb_") && it.name != thumbName }.forEach { it.delete() }
+    }
+    // her aýdym öz faýlyna göçürilýär; birnäçe aýdym bolup biler
+    val tracks = JSONArray()
+    o.tracks.forEach { t ->
+        val own = t.uri.scheme == "file" && t.uri.path?.startsWith(dir.path) == true
+        val name = if (own) t.uri.lastPathSegment!! else "music${t.uri.toString().hashCode()}"
+        copy(t.uri, name)
+        tracks.put(JSONObject().put("file", name).put("name", t.name).put("len", t.len).put("start", t.start).put("end", t.end))
     }
     val list = JSONArray()
     blocks.forEach { s ->
         list.put(JSONObject().put("text", s.text).put("anim", s.anim.name).put("highlight", s.highlight)
             .put("size", s.size.toDouble()).put("x", s.x.toDouble()).put("y", s.y.toDouble())
             .put("start", s.start).put("end", s.end).put("color", s.color).put("outline", s.outline)
-            .put("neon", s.neon).put("angle", s.angle.toDouble()).put("shadow", s.shadow).put("back", s.back).put("keep", s.keep).putOpt("font", s.font)
+            .put("neon", s.neon).put("angle", s.angle.toDouble()).put("shadow", s.shadow).put("back", s.back).put("align", s.align).put("spacing", s.spacing.toDouble()).put("keep", s.keep).putOpt("font", s.font)
             .putOpt("marks", s.marks?.let { JSONArray(it) }))
     }
-    val json = JSONObject().put("photos", m.photos?.size ?: 0).put("blocks", list)
+    val json = JSONObject().put("photos", m.photos?.size ?: 0).putOpt("video", video).put("blocks", list)
         .put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
-        .putOpt("music", music).put("musicName", o.musicName).put("musicLen", o.musicLen).put("musicStart", o.musicStart)
+        .put("tracks", tracks)
         .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs))
     writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
     // artyk galan suratlar pozulýar (json ýazylandan soň)
@@ -84,8 +127,13 @@ fun loadProject(ctx: Context, id: String): Project {
     val j = JSONObject(File(dir, "project.json").readText())
     val count = j.getInt("photos")
     // çalşylan aýdymlar taslama açylanda pozulýar: açyk taslamada undo olary yzyna getirip biler
-    dir.listFiles().orEmpty().filter { it.name.startsWith("music") && it.name != j.optString("music") }.forEach { it.delete() }
-    val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, "video")))
+    val keep = mutableSetOf(j.optString("music"))
+    j.optJSONArray("tracks")?.let { a -> for (n in 0 until a.length()) keep += a.getJSONObject(n).getString("file") }
+    dir.listFiles().orEmpty().filter { it.name.startsWith("music") && it.name !in keep }.forEach { it.delete() }
+    // çalşylan wideolar hem taslama açylanda pozulýar (köne taslamalarda faýl "video")
+    val videoName = j.optString("video", "video")
+    dir.listFiles().orEmpty().filter { it.name.startsWith("video") && it.name != videoName }.forEach { it.delete() }
+    val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, videoName)))
     else loadPhotos(ctx, List(count) { Uri.fromFile(File(dir, "p$it.jpg")) })
     val list = j.getJSONArray("blocks")
     val blocks = List(list.length()) { n ->
@@ -96,14 +144,21 @@ fun loadProject(ctx: Context, id: String): Project {
             size = num("size"), x = num("x"), y = num("y"), start = b.getLong("start"), end = b.getLong("end"),
             color = b.getInt("color"), outline = b.getBoolean("outline"), neon = b.getBoolean("neon"),
             angle = b.optDouble("angle", 0.0).toFloat(), shadow = b.optBoolean("shadow", true), back = b.optInt("back", 0),
+            align = b.optInt("align", 1), spacing = b.optDouble("spacing", 1.35).toFloat(),
             keep = b.getBoolean("keep"), font = if (b.has("font")) b.getString("font") else null,
             marks = b.optJSONArray("marks")?.let { a -> List(a.length()) { a.getLong(it) } },
         )
     }
     val o = Options(
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
-        music = if (j.has("music")) Uri.fromFile(File(dir, j.getString("music"))) else null,
-        musicName = j.optString("musicName", "Aýdym"), musicLen = j.optLong("musicLen"), musicStart = j.optLong("musicStart"),
+        tracks = j.optJSONArray("tracks")?.let { a ->
+            List(a.length()) { n ->
+                val t = a.getJSONObject(n)
+                Track(Uri.fromFile(File(dir, t.getString("file"))), t.optString("name", "Aýdym"), t.optLong("len"), t.optLong("start"), t.optLong("end"))
+            }
+        } ?: if (j.has("music")) listOf( // köne taslamalarda diňe bir aýdym bar
+            Track(Uri.fromFile(File(dir, j.getString("music"))), j.optString("musicName", "Aýdym"), j.optLong("musicLen"), j.optLong("musicStart"))
+        ) else emptyList(),
         musicVol = j.optDouble("musicVol", 1.0).toFloat(), fadeIn = j.optBoolean("fadeIn"), fadeOut = j.optBoolean("fadeOut"),
         // köne taslamalarda diňe "mute" bar
         videoVol = j.optDouble("videoVol", if (j.optBoolean("mute")) 0.0 else 1.0).toFloat(), trans = Trans.valueOf(j.getString("trans")), // köne taslamalarda hemme fotonyň wagty birmeňzeş ("seconds")
