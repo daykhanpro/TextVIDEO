@@ -38,7 +38,7 @@ fun HomeScreen(newVideo: () -> Unit, newPhoto: () -> Unit, open: (String) -> Uni
         Text("TextWideo", style = MaterialTheme.typography.headlineMedium)
         Button(newVideo, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.VIDEO); Spacer(Modifier.width(10.dp)); Text("Täze wideo") }
         FilledTonalButton(newPhoto, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.PHOTO); Spacer(Modifier.width(10.dp)); Text("Täze foto ($MAX_PHOTOS çenli)") }
-        if (projects.isNotEmpty()) Text("Taslamalar", style = MaterialTheme.typography.titleMedium)
+        if (projects.isNotEmpty()) Text("Taslamalar  \u00B7  ${sizeText(projects.sumOf { it.size })}", style = MaterialTheme.typography.titleMedium)
         projects.forEach { p ->
             val thumb by produceState<Bitmap?>(null, p.thumb?.path, p.thumb?.lastModified()) {
                 value = p.thumb?.let { f -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(f.path) } }
@@ -51,7 +51,8 @@ fun HomeScreen(newVideo: () -> Unit, newPhoto: () -> Unit, open: (String) -> Uni
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(p.name ?: p.date, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        if (p.name != null) Text(p.date, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A9AA4))
+                        Text(if (p.name != null) "${p.date}  \u00B7  ${sizeText(p.size)}" else sizeText(p.size),
+                            style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A9AA4))
                     }
                     CircleIcon(Ic.PENCIL, "At ber", Color(0xFF5B6BC0), 36.dp, onClick = { input = p.name ?: ""; renaming = p })
                     CircleIcon(Ic.TRASH, "Poz", Color(0xFFE5503C), 36.dp, onClick = { deleteProject(ctx, p.id); projects = listProjects(ctx) })
