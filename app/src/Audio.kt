@@ -173,9 +173,6 @@ fun AudioPanel(o: Options, duration: Long, hasVideo: Boolean, pick: () -> Unit, 
                 { set(o.copy(tracks = o.tracks.filterIndexed { x, _ -> x != i })) })
         }
     }
-    if (o.tracks.size < 5) Button(pick, Modifier.fillMaxWidth().height(if (o.tracks.isEmpty()) 64.dp else 48.dp)) {
-        LineIcon(Ic.MUSIC); Spacer(Modifier.width(10.dp)); Text(if (o.tracks.isEmpty()) "Aýdym saýla" else "Aýdym goş")
-    }
     if (o.tracks.isNotEmpty()) {
         if (o.tracks.size > 1) Text("Aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar.",
             color = Color.Gray, style = MaterialTheme.typography.labelSmall)
