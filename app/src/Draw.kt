@@ -22,6 +22,8 @@ data class Style(
     val angle: Float = 0f,
     val shadow: Boolean = true,
     val back: Int = 0, // tekstiň fony, 0 = ýok
+    val align: Int = 1, // 0 = çepe, 1 = ortada, 2 = saga
+    val spacing: Float = 1.35f, // setir aralygy (tekstiň ölçegine görä)
 )
 
 fun words(t: String) = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -86,6 +88,7 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
     val lines = wrap(s.text, paint, w * 0.9f)
     val total = lines.sumOf { it.length }
     if (total == 0) return
+    val maxW = lines.maxOf { paint.measureText(it) }
     val passed = time - s.start
     val p = passed.toFloat() / (s.end - s.start).coerceAtLeast(1)
     if (s.anim == Anim.FADE) paint.alpha = (255 * (minOf(passed, s.end - time) / 600f).coerceIn(0f, 1f)).toInt()
@@ -106,13 +109,18 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.back })
     }
     val fm = paint.fontMetrics
-    val lineH = paint.textSize * 1.35f
+    val lineH = paint.textSize * s.spacing
     var y = h * s.y - lineH * (lines.size - 1) / 2
     var first = 0
     var seen = 0
     val k = s.marks?.indexOfLast { it <= time } ?: -1
     for (line in lines) {
-        val x = w * s.x - paint.measureText(line) / 2 + dx
+        val lw = paint.measureText(line)
+        val x = when (s.align) {
+            0 -> w * s.x - maxW / 2
+            2 -> w * s.x + maxW / 2 - lw
+            else -> w * s.x - lw / 2
+        } + dx
         var at = pos - first // setirdäki okalýan harp
         var low = 0
         val inLine = words(line)
@@ -203,7 +211,7 @@ fun textBounds(w: Float, h: Float, s: Style): RectF {
     val p = Paint().apply { textSize = minOf(w, h) * s.size; typeface = typeface(s.font) }
     val lines = wrap(s.text, p, w * 0.9f)
     val half = (lines.maxOfOrNull { p.measureText(it) } ?: 0f) / 2
-    val lineH = p.textSize * 1.35f
+    val lineH = p.textSize * s.spacing
     val extra = lineH * (lines.size - 1).coerceAtLeast(0)
     val first = h * s.y - extra / 2
     return RectF(w * s.x - half, first + p.fontMetrics.ascent, w * s.x + half, first + extra + p.fontMetrics.descent)
