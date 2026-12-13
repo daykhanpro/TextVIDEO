@@ -35,7 +35,16 @@ private fun typeface(path: String?): Typeface = path?.let {
     }
 } ?: Typeface.DEFAULT_BOLD
 
-private fun wrap(text: String, p: Paint, max: Float): List<String> =
+// her kadrda gaýtadan hasaplamazlyk üçin; LruCache preview we eksport akymlary üçin howpsuz
+private val wrapCache = android.util.LruCache<String, List<String>>(64)
+private val edgeCache = android.util.LruCache<String, List<Int>>(128)
+
+private fun wrap(text: String, p: Paint, max: Float): List<String> {
+    val key = "${p.textSize}|$max|${System.identityHashCode(p.typeface)}|$text"
+    return wrapCache.get(key) ?: breakLines(text, p, max).also { wrapCache.put(key, it) }
+}
+
+private fun breakLines(text: String, p: Paint, max: Float): List<String> =
     text.split("\n").flatMap { para ->
         val lines = mutableListOf<String>()
         var rest = para.trim()
@@ -47,6 +56,15 @@ private fun wrap(text: String, p: Paint, max: Float): List<String> =
         }
         lines
     }
+
+// harplaryň çäkleri: emoji birnäçe Char bolsa-da bölünmeýär
+private fun edges(line: String): List<Int> = edgeCache.get(line) ?: findEdges(line).also { edgeCache.put(line, it) }
+
+private fun findEdges(line: String): List<Int> {
+    val it = android.icu.text.BreakIterator.getCharacterInstance()
+    it.setText(line)
+    return generateSequence(it.first()) { _ -> it.next().takeIf { n -> n != android.icu.text.BreakIterator.DONE } }.toList()
+}
 
 fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
     if (time < s.start || time > s.end || s.text.isBlank()) return
@@ -115,28 +133,31 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
         val pad = paint.textSize * 0.08f
         fun box(from: Float, to: Float) =
             c.drawRoundRect(from - pad, y + fm.ascent, to + pad, y + fm.descent, pad * 3, pad * 3, bg)
+        val cuts = edges(line)
         if (s.anim == Anim.KARAOKE && at >= 0 && at < line.length) {
-            val i = at.toInt()
-            val prev = maxOf(i - 1, low)
+            val i = cuts.last { it <= at.toInt() }
+            val prev = maxOf(cuts.lastOrNull { it < i } ?: 0, low)
             val t = ((at - i) * 3).coerceAtMost(1f)
             fun left(n: Int) = x + paint.measureText(line, 0, n)
-            fun width(n: Int) = paint.measureText(line, n, n + 1)
+            fun width(n: Int) = paint.measureText(line, n, cuts.first { it > n })
             val l = left(prev) + (left(i) - left(prev)) * t
             val wd = width(prev) + (width(i) - width(prev)) * t
             box(if (s.keep) x else l, l + wd)
         } else if (s.anim == Anim.KARAOKE && s.keep && at >= line.length) {
             box(x, x + paint.measureText(line))
         }
-        val n = shown.coerceIn(0, line.length)
+        val n = cuts.last { it <= shown.coerceIn(0, line.length) }
         fun put(from: Int, to: Int, px: Float, py: Float) {
             stroke?.let { c.drawText(line, from, to, px, py, it) }
             c.drawText(line, from, to, px, py, paint)
             if (s.neon) c.drawText(line, from, to, px, py, paint)
         }
         if (s.anim == Anim.WAVE) {
-            for (i in 0 until n) {
-                val dy = kotlin.math.sin(passed / 150f + i * 0.6f) * paint.textSize * 0.2f
-                put(i, i + 1, x + paint.measureText(line, 0, i), y + dy)
+            cuts.zipWithNext().forEachIndexed { k2, (from, to) ->
+                if (to <= n) {
+                    val dy = kotlin.math.sin(passed / 150f + k2 * 0.6f) * paint.textSize * 0.2f
+                    put(from, to, x + paint.measureText(line, 0, from), y + dy)
+                }
             }
         } else put(0, n, x, y - bounce)
         shown -= line.length
