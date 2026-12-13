@@ -149,7 +149,7 @@ fun Timeline(
                     } else if (hit != null) {
                         var start = hit.start
                         var end = hit.end
-                        var marks: List<Long>? = null
+                        var marks = hit.marks // gyrasy süýşürilse, sözme-söz sazlama saklanýar
                         if (grab == Drag.START) start = (hit.start + delta).coerceIn(0L, maxOf(0L, hit.end - 300))
                         if (grab == Drag.END) end = (hit.end + delta).coerceIn(minOf(length, hit.start + 300), length)
                         if (grab == Drag.MOVE) {
