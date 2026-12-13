@@ -1,5 +1,7 @@
 package com.beehepbe.textwideo
 
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import android.graphics.*
 
 enum class Anim(val title: String) { KARAOKE("Karaoke"), TYPE("Harpma-harp"), FADE("Ýuwaşjadan"), SLIDE("Süýşüp"), BOUNCE("Bökýän"), ZOOM("Ulalýan"), WAVE("Tolkun") }
@@ -173,37 +175,6 @@ fun drawOverlay(c: Canvas, w: Float, h: Float, s: Style, time: Long) {
         y += lineH
     }
     c.restoreToCount(checkpoint)
-}
-
-enum class Trans(val title: String) { NONE("Ýok"), FADE("Ýuwaş"), SLIDE("Süýşme"), ZOOM("Ulalma") }
-
-// i-nji fotonyň başlanýan wagty we berlen wagtdaky fotonyň belgisi
-fun photoStart(secs: List<Int>, i: Int) = secs.take(i).sum() * 1000L
-
-fun photoAt(secs: List<Int>, time: Long): Int {
-    var end = 0L
-    secs.forEachIndexed { i, s -> end += s * 1000L; if (time < end) return i }
-    return maxOf(0, secs.lastIndex)
-}
-
-fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, secs: List<Int>, time: Long, trans: Trans) {
-    val i = photoAt(secs, time).coerceAtMost(photos.lastIndex)
-    val t = if (i == 0 || trans == Trans.NONE) 1f else ((time - photoStart(secs, i)) / 600f).coerceIn(0f, 1f)
-    fun put(b: Bitmap, alpha: Float = 1f, dx: Float = 0f, zoom: Float = 1f) {
-        val k = minOf(w / b.width, h / b.height) * zoom
-        val bw = b.width * k
-        val bh = b.height * k
-        val x = (w - bw) / 2 + dx
-        val y = (h - bh) / 2
-        val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { this.alpha = (alpha * 255).toInt() }
-        c.drawBitmap(b, null, RectF(x, y, x + bw, y + bh), p)
-    }
-    c.drawColor(Color.BLACK)
-    if (t < 1f) put(photos[i - 1], if (trans == Trans.FADE) 1f - t else 1f, if (trans == Trans.SLIDE) -w * t else 0f)
-    put(photos[i],
-        if (trans == Trans.FADE || trans == Trans.ZOOM) t else 1f,
-        if (trans == Trans.SLIDE) w * (1 - t) else 0f,
-        if (trans == Trans.ZOOM) 0.5f + 0.5f * t else 1f)
 }
 
 // tekstiň ekrandaky tutýan ýeri (çarçuwa üçin)
