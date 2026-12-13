@@ -53,6 +53,7 @@ import androidx.media3.transformer.*
 import androidx.media3.transformer.Composition
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.ViewModel
@@ -78,13 +79,21 @@ fun outSize(m: Media, o: Options): Pair<Int, Int> {
 fun clip(m: Media, o: Options) = MediaItem.Builder().setUri(m.uri).setClippingConfiguration(
     MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.from).setEndPositionMs(o.to).build()).build()
 
+private val mediaAudio = AudioAttributes.Builder()
+    .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
+
+// taryhyň bir ädimi
+class Shot(val blocks: List<Style>, val o: Options, val media: Media) {
+    fun same(x: Shot) = blocks == x.blocks && media === x.media && o.copy(res = 0) == x.o.copy(res = 0)
+}
+
 class Editor : ViewModel() {
     var media by mutableStateOf<Media?>(null)
     var options by mutableStateOf(Options())
     var time by mutableLongStateOf(0)
     var id = ""
     val blocks = Blocks()
-    val history = mutableStateListOf<List<Style>>()
+    val history = mutableStateListOf<Shot>()
     private val lock = Mutex()
 
     var photosRev = 0 // foto sanawy üýtgände ulanylýar, saklananda täzeden ýazylýar
@@ -114,6 +123,11 @@ class Editor : ViewModel() {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            val app = applicationContext
+            val started = System.currentTimeMillis()
+            kotlin.concurrent.thread { cleanFonts(app, started) }
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { App() }
@@ -187,8 +201,8 @@ fun App() {
     var style by blocks::current
     var playing by remember { mutableStateOf(true) }
     val history = vm.history
-    val future = remember { mutableStateListOf<List<Style>>() }
-    var restored by remember { mutableStateOf<List<Style>?>(null) }
+    val future = remember { mutableStateListOf<Shot>() }
+    var restored by remember { mutableStateOf<Shot?>(null) }
     var sync by remember { mutableStateOf<List<Long>?>(null) }
     var begin by remember { mutableLongStateOf(0) }
     var tab by remember { mutableStateOf<Tab?>(null) }
@@ -201,11 +215,25 @@ fun App() {
         m.photos != null -> o.secs.sum() * 1000L
         else -> o.to - o.from
     }
-    fun resize(length: Long) {
-        blocks.list = blocks.list.map { it.copy(start = 0, end = length, marks = null) }
+    // wideo kesilende tekstler öz kadrlarynda galýar, sözme-söz sazlama hem süýşýär
+    fun trim(a: Long, b: Long) {
+        if (a == o.from && b == o.to) return
+        val shift = a - o.from
+        val old = o.to - o.from
+        val len = b - a
+        blocks.list = blocks.list.map {
+            // başdan başlaýan ýa-da soňuna çenli durýan tekst şeýleligine galýar
+            val start = if (it.start == 0L && it.marks == null) 0L else (it.start - shift).coerceIn(0L, len - 500)
+            val end = if (it.end >= old) len else (it.end - shift).coerceIn(start + 500, len)
+            it.copy(start = start, end = end, marks = it.marks?.map { m -> m - shift })
+        }
+        o = o.copy(from = a, to = b)
+        time = 0
+        sync = null
     }
 
     var picked by remember { mutableIntStateOf(0) } // saýlanan foto
+    var atEnd by remember { mutableStateOf(false) } // täze surat soňuna goşulsynmy
 
     // diňe i-nji fotonyň wagty üýtgeýär (ms = 0 bolsa pozulýar), tekstler öz suratynda galýar
     fun retime(i: Int, ms: Long) {
@@ -221,7 +249,7 @@ fun App() {
             val start = map(b.start).coerceIn(0L, maxOf(0L, total - 500))
             b.copy(start = start, end = map(b.end).coerceIn(minOf(total, start + 500), total), marks = b.marks?.map { map(it) })
         }
-        history.clear(); future.clear(); sync = null
+        sync = null
     }
     fun setSeconds(i: Int, n: Int) {
         if (media?.photos == null || i !in o.secs.indices) return
@@ -270,15 +298,19 @@ fun App() {
                         val add = added.photos.orEmpty()
                         val ms = add.size * 3000L
                         // tekstler öz suratlary bilen galýar; başdan başlaýanlar başdan galýar
+                        val total = o.secs.sum() * 1000L
                         blocks.list = blocks.list.map { b ->
-                            if (b.start == 0L && b.marks == null) b.copy(end = b.end + ms)
+                            if (atEnd) { if (b.end >= total) b.copy(end = b.end + ms) else b }
+                            else if (b.start == 0L && b.marks == null) b.copy(end = b.end + ms)
                             else b.copy(start = b.start + ms, end = b.end + ms, marks = b.marks?.map { it + ms })
                         }
                         vm.photosRev++
-                        history.clear(); future.clear(); sync = null; time = 0
-                        o = o.copy(secs = List(add.size) { 3 } + o.secs)
-                        picked = 0
-                        media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, add + old)
+                        sync = null; time = 0
+                        val extra = List(add.size) { 3 }
+                        o = o.copy(secs = if (atEnd) o.secs + extra else extra + o.secs)
+                        picked = if (atEnd) old.size else 0
+                        time = photoStart(o.secs, picked)
+                        media = Media(cur.uri, cur.ratio, o.secs.sum() * 1000L, if (atEnd) old + add else add + old)
                     }
                     .onFailure { Exporter.message = "Foto açylmady: ${it.message}" }
             }
@@ -311,27 +343,76 @@ fun App() {
     }
     fun pickVideo() { tab = null; video.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
     fun pickPhoto() { tab = null; photo.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
-    fun addPhotoAtStart() {
+    fun addPhoto(end: Boolean) {
+        atEnd = end
         val n = media?.photos?.size ?: return
         if (n >= 10) Toast.makeText(ctx, "Iň köp 10 surat bolýar", Toast.LENGTH_SHORT).show()
         else addPhotos.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
     }
 
+    // goňşy suratlaryň ýerini çalyşýar; bir suratyň içindäki tekst onuň bilen göçýär
+    fun movePhoto(i: Int, j: Int) {
+        val cur = media ?: return
+        val list = cur.photos ?: return
+        if (i !in list.indices || j !in list.indices || kotlin.math.abs(i - j) != 1) return
+        val first = minOf(i, j)
+        val a = photoStart(o.secs, first)
+        val mid = a + o.secs[first] * 1000L
+        val end = mid + o.secs[first + 1] * 1000L
+        fun shift(b: Style, d: Long) = b.copy(start = b.start + d, end = b.end + d, marks = b.marks?.map { it + d })
+        blocks.list = blocks.list.map {
+            if (it.start >= a && it.end <= mid) shift(it, end - mid)
+            else if (it.start >= mid && it.end <= end) shift(it, a - mid)
+            else it // birnäçe surata uzaýan tekst ýerinde galýar
+        }
+        o = o.copy(secs = o.secs.toMutableList().also { java.util.Collections.swap(it, i, j) })
+        vm.photosRev++
+        sync = null
+        media = Media(cur.uri, cur.ratio, cur.duration, list.toMutableList().also { java.util.Collections.swap(it, i, j) })
+        picked = j
+        time = photoStart(o.secs, j) + if (j > 0) 600 else 0
+    }
+
     val player = remember(m) {
         if (m == null || m.photos != null) null else ExoPlayer.Builder(ctx).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
+            setAudioAttributes(mediaAudio, true) // audio focus
         }
     }
     LaunchedEffect(player, o.from, o.to) {
         if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time); player.play() }
     }
     LaunchedEffect(player, o.videoVol) { player?.volume = o.videoVol }
-    val song = remember(o.music, o.musicStart) {
+    val photoMode = m?.photos != null
+    val song = remember(o.music, o.musicStart, photoMode) {
         o.music?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.Builder().setUri(it).setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.musicStart).build()).build()); repeatMode = Player.REPEAT_MODE_ONE; prepare() } }
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.musicStart).build()).build()); repeatMode = Player.REPEAT_MODE_ONE
+            // wideoda focus-y wideo pleýeri dolandyrýar; ikisi bir wagtda sorasa, biri-birini saklaýar
+            if (photoMode) {
+                setAudioAttributes(mediaAudio, true)
+                addListener(object : Player.Listener {
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) playing = false
+                    }
+                })
+            }
+            prepare() } }
     }
     DisposableEffect(song) { onDispose { song?.release() } }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // programma arka plana geçende wideo we aýdym saklanýar
+    DisposableEffect(player, song) {
+        val lifecycle = (ctx as ComponentActivity).lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                player?.pause()
+                song?.pause()
+                playing = false
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(player, duration, song) {
         begin = System.currentTimeMillis() - if (player == null) time.coerceIn(0L, maxOf(0L, duration - 1)) else 0L
         while (duration > 0) {
@@ -361,13 +442,29 @@ fun App() {
     fun startSync() {
         val t = style
         if (words(t.text).isEmpty()) return
-        style = t.copy(anim = Anim.KARAOKE, marks = null, end = duration)
+        // tekst diňe sazlama gutaranda üýtgeýär, ýatyrylsa öňki ýagdaýy galýar
         sync = emptyList()
         tab = null
         seek(t.start)
         player?.play()
         if (player == null) playing = true
     }
+    // sözler gutarmanka wideo başa dolansa, sazlama birinji sözden täzeden başlaýar
+    LaunchedEffect(sync) {
+        val last = sync?.lastOrNull() ?: return@LaunchedEffect
+        snapshotFlow { time < last - 500 }.first { it }
+        sync = emptyList()
+        seek(style.start)
+        Toast.makeText(ctx, "Wideo gutardy, sözleri täzeden sazlaň", Toast.LENGTH_SHORT).show()
+    }
+    fun startExport() {
+        val cur = m ?: return
+        player?.pause()
+        song?.pause()
+        Exporter.start(ctx, cur, blocks.list, o, duration)
+    }
+    // rugsat berilmese-de eksport başlaýar, diňe bildiriş görünmeýär
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { startExport() }
     var page by remember { mutableIntStateOf(0) }
     var backup by remember { mutableStateOf<List<Style>?>(null) } // ✕ üçin
     fun editText() { backup = blocks.list; page = 0; pause(); tab = Tab.TEXT }
@@ -408,27 +505,45 @@ fun App() {
             blocks.selected = false
         }
     }
+    fun now() = media?.let { Shot(blocks.list, o, it) }
+    // yzyna gaýtarmak we gaýtalamak: tekst, ölçeg, ses, kesim we suratlar
+    fun restore(shot: Shot) {
+        restored = shot
+        val trimmed = shot.o.from != o.from || shot.o.to != o.to
+        blocks.index = blocks.index.coerceAtMost(shot.blocks.lastIndex)
+        blocks.list = shot.blocks
+        o = shot.o.copy(res = o.res) // eksport hili taryha girmeýär
+        if (shot.media !== media) {
+            vm.photosRev++
+            media = shot.media
+            time = 0
+        } else if (trimmed) time = 0
+    }
     fun undo() {
+        val cur = now() ?: return
         if (history.isEmpty()) return
-        if (blocks.list == history.last() && history.size > 1) history.removeAt(history.lastIndex)
-        if (blocks.list != history.last()) future.add(blocks.list)
-        blocks.index = blocks.index.coerceAtMost(history.last().lastIndex)
-        restored = history.last()
-        blocks.list = history.last()
+        if (cur.same(history.last()) && history.size > 1) history.removeAt(history.lastIndex)
+        if (!cur.same(history.last())) {
+            future.add(cur)
+            restore(history.last())
+        }
     }
     fun redo() {
         if (future.isEmpty()) return
         val next = future.removeAt(future.lastIndex)
-        blocks.index = blocks.index.coerceAtMost(next.lastIndex)
-        restored = next
-        blocks.list = next
+        history.add(next)
+        restore(next)
     }
-    LaunchedEffect(blocks.list) { if (blocks.list !== restored) future.clear() }
+    LaunchedEffect(blocks.list, o, m) {
+        val cur = now() ?: return@LaunchedEffect
+        if (restored?.same(cur) != true) future.clear()
+    }
     // 0.5 sekunt üýtgemese, taryha ýazylýar
-    LaunchedEffect(blocks.list, m) {
+    LaunchedEffect(blocks.list, o, m) {
         delay(500)
-        if (m != null && history.lastOrNull() != blocks.list) {
-            history.add(blocks.list)
+        val cur = now() ?: return@LaunchedEffect
+        if (history.lastOrNull()?.same(cur) != true) {
+            history.add(cur)
             if (history.size > 50) history.removeAt(0)
         }
     }
@@ -459,23 +574,7 @@ fun App() {
         Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {
             if (m == null) {
-                var projects by remember { mutableStateOf(listProjects(ctx)) }
-                LaunchedEffect(Unit) { delay(800); projects = listProjects(ctx) }
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("TextWideo", style = MaterialTheme.typography.headlineMedium)
-                    Button(::pickVideo, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.VIDEO); Spacer(Modifier.width(10.dp)); Text("Täze wideo") }
-                    FilledTonalButton(::pickPhoto, Modifier.fillMaxWidth().height(72.dp)) { LineIcon(Ic.PHOTO); Spacer(Modifier.width(10.dp)); Text("Täze foto (10 çenli)") }
-                    if (projects.isNotEmpty()) Text("Taslamalar", style = MaterialTheme.typography.titleMedium)
-                    projects.forEach { (key, name) ->
-                        Card({ loadSaved(key) }, Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(name, Modifier.weight(1f))
-                                CircleIcon(Ic.TRASH, "Poz", Color(0xFFE5503C), 36.dp, onClick = { deleteProject(ctx, key); projects = listProjects(ctx) })
-                            }
-                        }
-                    }
-                }
+                HomeScreen(::pickVideo, ::pickPhoto, ::loadSaved)
             } else key(m) {
                 val (ow, oh) = outSize(m, o)
                 val editing = tab == Tab.TEXT
@@ -502,7 +601,7 @@ fun App() {
                         drawIntoCanvas { c ->
                             m.photos?.let { drawSlides(c.nativeCanvas, size.width, size.height, it, o.secs, time, o.trans) }
                             blocks.list.forEachIndexed { i, b ->
-                                var shown = if (i == blocks.index && sync != null) b.copy(marks = sync) else b
+                                var shown = if (i == blocks.index && sync != null) b.copy(anim = Anim.KARAOKE, marks = sync, end = duration) else b
                                 var at = time
                                 // ýazylýan tekst animasiýasyz, doly görünýär (animasiýa sahypasyndan başga)
                                 if (editing && i == blocks.index && page != 4) {
@@ -535,7 +634,7 @@ fun App() {
                             val new = marks + time
                             if (new.size < list.size) sync = new
                             else {
-                                style = style.copy(marks = new, start = new.first(), end = minOf(duration, time + 1500))
+                                style = style.copy(anim = Anim.KARAOKE, marks = new, start = new.first(), end = minOf(duration, time + 1500))
                                 sync = null
                             }
                         }
@@ -545,7 +644,7 @@ fun App() {
                 val current = tab
                 if (current == null) {
                     Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
-                        if (m.photos != null) ::addPhotoAtStart else null, o.secs, ::pickOne)
+                        if (m.photos != null) ({ addPhoto(false) }) else null, o.secs, ::pickOne)
                     if (sync == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
                         Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
                             Column(Modifier.width(76.dp).clickable(enabled = progress == null) {
@@ -573,84 +672,29 @@ fun App() {
                         when (current) {
                 Tab.TEXT -> {}
                 Tab.CUT -> {
-                    if (m?.photos != null) {
-                        val list = m.photos
-                        val i = picked.coerceIn(0, list.lastIndex)
-                        val sec = o.secs.getOrElse(i) { 3 }
-                        var ask by remember { mutableStateOf(false) }
-                        var del by remember { mutableStateOf(false) }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            list.forEachIndexed { x, b ->
-                                Column(Modifier.clickable { pickOne(x) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Image(b.asImageBitmap(), null, Modifier.size(56.dp)
-                                        .border(if (x == i) 3.dp else 0.dp, if (x == i) Color(0xFF1DE9B6) else Color.Transparent),
-                                        contentScale = ContentScale.Crop)
-                                    Text("${o.secs.getOrElse(x) { 3 }} s", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${i + 1}-nji fotonyň wagty: $sec s", Modifier.weight(1f))
-                            CircleIcon(Ic.TRASH, "Poz", Color(0xFFE5503C), 40.dp, enabled = list.size > 1, onClick = { del = true })
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Slider(sec.toFloat().coerceAtMost(15f), { setSeconds(i, it.roundToInt()) }, Modifier.weight(1f),
-                                valueRange = 1f..15f, steps = 13)
-                            PencilButton { ask = true }
-                        }
-                        if (ask) {
-                            var input by remember { mutableStateOf(sec.toString()) }
-                            AlertDialog(onDismissRequest = { ask = false },
-                                title = { Text("Sazla") },
-                                text = {
-                                    OutlinedTextField(input, { input = it.filter(Char::isDigit).take(2) }, singleLine = true,
-                                        label = { Text("Wagty (1–60)") }, suffix = { Text("s") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                                },
-                                confirmButton = { TextButton({ input.toIntOrNull()?.let { setSeconds(i, it) }; ask = false }) { Text("OK") } },
-                                dismissButton = { TextButton({ ask = false }) { Text("Ýatyr") } })
-                        }
-                        if (del) AlertDialog(onDismissRequest = { del = false },
-                            text = { Text("${i + 1}-nji foto pozulsynmy?") },
-                            confirmButton = { TextButton({ del = false; removePhoto(i) }) { Text("Poz") } },
-                            dismissButton = { TextButton({ del = false }) { Text("Ýatyr") } })
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Trans.entries.forEach { t -> FilterChip(o.trans == t, { o = o.copy(trans = t) }, { Text(t.title) }) }
-                        }
-                    } else if (m != null) {
-                        var cut by remember(o.from, o.to) { mutableStateOf(o.from.toFloat()..o.to.toFloat()) }
-                        Text("Wideony kesmek: %.1f – %.1f sek".format(cut.start / 1000f, cut.endInclusive / 1000f))
-                        RangeSlider(cut, { cut = it }, valueRange = 0f..m.duration.toFloat().coerceAtLeast(1f),
-                            onValueChangeFinished = {
-                                val a = cut.start.toLong(); val b = cut.endInclusive.toLong()
-                                if (b - a >= 500) { o = o.copy(from = a, to = b); resize(b - a) } else { cut = o.from.toFloat()..o.to.toFloat() }
-                            })
-                    }
+                    if (m?.photos != null) PhotoPanel(
+                        m.photos, picked, o,
+                        pick = { pickOne(it) }, setSeconds = { i, n -> setSeconds(i, n) },
+                        remove = { removePhoto(it) }, setTrans = { o = o.copy(trans = it) },
+                        move = { from, to -> movePhoto(from, to) }, append = { addPhoto(true) },
+                    )
+                    else if (m != null) CutPanel(o, m.duration) { a, b -> trim(a, b) }
                 }
                 Tab.SOUND -> {
                     AudioPanel(o, duration, m.photos == null, { music.launch(arrayOf("audio/*")) }, { o = it })
                 }
                 Tab.SIZE -> {
-                    Text("Ekran ölçegi")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Asyl" to 0f, "9:16" to 9f / 16, "1:1" to 1f, "16:9" to 16f / 9).forEach { (name, r) ->
-                            FilterChip(o.ratio == r, { o = o.copy(ratio = r) }, { Text(name) })
-                        }
-                    }
+                    SizePanel(o.ratio) { o = o.copy(ratio = it) }
                 }
                 Tab.SAVE -> {
-                    Text("Hili")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(360, 480, 720, 1080).forEach { q -> FilterChip(o.res == q, { o = o.copy(res = q) }, { Text("${q}p") }) }
+                    SavePanel(o.res, { o = o.copy(res = it) }) {
+                        tab = null
+                        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+                        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                            ctx.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) askNotify.launch(permission)
+                        else startExport()
                     }
-                    Button({
-                        if (m != null) {
-                            tab = null
-                            player?.pause()
-                            song?.pause()
-                            Exporter.start(ctx, m, blocks.list, o, duration)
-                        }
-                    }, Modifier.fillMaxWidth()) { Text("Wideony sakla") }
                 }
                         }
                     }
@@ -664,63 +708,3 @@ fun App() {
             confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
     }
 }
-
-// tegelek, ýumşak kölegeli ykjam düwme; nyşan Canvas bilen çyzylýar
-@Composable
-private fun RoundButton(color: Color, enabled: Boolean, label: String, onClick: () -> Unit, icon: DrawScope.() -> Unit) {
-    val c = if (enabled) color else Color(0xFF3A3A3F)
-    Box(Modifier.padding(6.dp).size(44.dp)
-        .shadow(12.dp, CircleShape, ambientColor = c, spotColor = c)
-        .background(c, CircleShape)
-        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-        .clickable(enabled = enabled, onClickLabel = label, onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(22.dp)) { icon() }
-    }
-}
-
-private fun DrawScope.stroke(x1: Float, y1: Float, x2: Float, y2: Float) =
-    drawLine(Color.White, Offset(size.width * x1, size.width * y1), Offset(size.width * x2, size.width * y2),
-        2.5.dp.toPx(), StrokeCap.Round)
-
-@Composable
-private fun BackButton(enabled: Boolean, onClick: () -> Unit) =
-    RoundButton(Color(0xFF45454F), enabled, "Yza", onClick) {
-        stroke(0.9f, 0.5f, 0.12f, 0.5f)
-        stroke(0.12f, 0.5f, 0.45f, 0.17f)
-        stroke(0.12f, 0.5f, 0.45f, 0.83f)
-    }
-
-@Composable
-private fun PencilButton(onClick: () -> Unit) =
-    RoundButton(Color(0xFF45454F), true, "Sazla", onClick) {
-        stroke(0.3f, 0.7f, 0.74f, 0.26f)
-        stroke(0.62f, 0.14f, 0.86f, 0.38f)
-        stroke(0.12f, 0.88f, 0.3f, 0.7f)
-    }
-
-@Composable
-private fun ExportButton(enabled: Boolean, onClick: () -> Unit) =
-    RoundButton(Color(0xFF7C5CFF), enabled, "Eksport", onClick) {
-        // ýokaryk ok
-        stroke(0.5f, 0.08f, 0.5f, 0.64f)
-        stroke(0.5f, 0.08f, 0.28f, 0.3f)
-        stroke(0.5f, 0.08f, 0.72f, 0.3f)
-        // gap
-        stroke(0.12f, 0.56f, 0.12f, 0.92f)
-        stroke(0.12f, 0.92f, 0.88f, 0.92f)
-        stroke(0.88f, 0.92f, 0.88f, 0.56f)
-    }
-
-@Composable
-fun Swatches(selected: Int, pick: (Int) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(0xFFFFFFFF, 0xFFFFEB3B, 0xFFE91E63, 0xFF2196F3, 0xFF4CAF50, 0xFFFF9800, 0xFF9C27B0, 0xFF000000).forEach { v ->
-            val on = selected == v.toInt()
-            Box(Modifier.size(36.dp).background(androidx.compose.ui.graphics.Color(v), CircleShape)
-                .border(if (on) 3.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                .clickable { pick(v.toInt()) })
-        }
-    }
-}
-
