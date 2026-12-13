@@ -59,7 +59,67 @@ private fun makePlan(list: List<Style>, selected: Int): Plan {
 
 // ak çyzyk ortada durýar, zolak süýşýär; iki barmak bilen ulaldylýar
 // ulaldylan ölçeg panel ýapylyp açylanda hem saklanýar
-private var savedPps: Float? = null
+private var savedPps by mutableStateOf<Float?>(null)
+
+// aýdymlaryň (we ses ýazgynyň) wagt çyzygyndaky zolagy; basylsa saýlanýar (-1 = ýazgy)
+@Composable
+fun SoundLane(o: Options, time: Long, duration: Long, selected: Int, select: (Int) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pps = savedPps ?: (60 * androidx.compose.ui.platform.LocalDensity.current.density)
+    val peaks = o.tracks.map { t ->
+        var p by remember(t.uri) { mutableStateOf<List<Float>>(emptyList()) }
+        LaunchedEffect(t.uri) { p = waveform(ctx, t.uri, t.len) ?: emptyList() }
+        p
+    }
+    // her bölek: (haýsy aýdym, başy, soňy)
+    val parts = mutableListOf<Triple<Int, Long, Long>>()
+    var at = 0L
+    var n = 0
+    while (o.tracks.any { it.span > 100 } && at < duration) {
+        val i = n++ % o.tracks.size
+        if (o.tracks[i].span <= 100) continue
+        val end = minOf(duration, at + o.tracks[i].span)
+        parts += Triple(i, at, end); at = end
+    }
+    val ink = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE } }
+    fun lane(voice: Boolean) = if (voice) listOfNotNull(o.voice?.let { Triple(-1, 0L, minOf(duration, it.span)) }) else parts
+    listOf(false, true).forEach { voice ->
+        val list = lane(voice)
+        if (list.isNotEmpty()) Canvas(Modifier.fillMaxWidth().height(if (voice) 26.dp else 40.dp)
+            .pointerInput(list, time, pps) {
+                detectTapGestures { p ->
+                    val t = time + ((p.x - size.width / 2f) * 1000 / pps).toLong()
+                    list.firstOrNull { t >= it.second && t < it.third }?.let { select(it.first) }
+                }
+            }) {
+            fun px(t: Long) = size.width / 2f + (t - time) * pps / 1000
+            ink.textSize = 13.dp.toPx()
+            val round = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
+            list.forEach { (i, from, to) ->
+                val x = px(from)
+                val w = px(to) - x
+                drawRoundRect(if (voice) Color(0xFFD9666A) else Color(0xFF9B74C4), Offset(x, 1.dp.toPx()), Size(w, size.height - 2.dp.toPx()), round)
+                val track = if (i >= 0) o.tracks[i] else null
+                val wave = if (i >= 0) peaks.getOrNull(i).orEmpty() else emptyList()
+                if (track != null && wave.isNotEmpty() && track.len > 0) {
+                    var bx = maxOf(x, 0f)
+                    while (bx < minOf(x + w, size.width)) {
+                        val ms = track.start + ((bx - x) * 1000 / pps).toLong()
+                        val h = wave[(ms * wave.size / track.len).toInt().coerceIn(0, wave.lastIndex)] * size.height * 0.6f
+                        drawRect(Color(0x66FFFFFF), Offset(bx, size.height - h - 2.dp.toPx()), Size(2.dp.toPx(), h))
+                        bx += 5.dp.toPx()
+                    }
+                }
+                drawContext.canvas.save()
+                drawContext.canvas.clipRect(x, 0f, x + w, size.height)
+                drawContext.canvas.nativeCanvas.drawText(track?.name ?: "01", maxOf(x, 0f) + 8.dp.toPx(), 16.dp.toPx(), ink)
+                drawContext.canvas.restore()
+                if (i == selected) drawRoundRect(Color.White, Offset(x, 1.dp.toPx()), Size(w, size.height - 2.dp.toPx()), round,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+            }
+        }
+    }
+}
 
 @Composable
 fun Timeline(
@@ -67,6 +127,7 @@ fun Timeline(
     enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit, onAdd: (() -> Unit)? = null,
     secs: List<Float> = emptyList(), onPhoto: (Int) -> Unit = {}, onResize: (Int, Float) -> Unit = { _, _ -> },
     playing: Boolean = false,
+    recorded: Long = 0,
     onMove: (Int, Int) -> Unit = { _, _ -> },
 ) {
     // barmak goýberilenden soň inersiýa bilen süýşmek
@@ -343,6 +404,9 @@ fun Timeline(
                 }
             }
         }
+
+        // ýazylan bölek gyzyl
+        if (recorded > 0) drawRect(Color(0x99E53946), Offset(begin, top), Size(px(recorded) - begin, tile))
 
         // klipiň daşyndaky ak çarçuwa
         drawRect(Color.White, Offset(begin, top), Size(end - begin, tile),
