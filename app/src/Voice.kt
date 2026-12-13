@@ -7,7 +7,12 @@ import android.media.MediaRecorder
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -56,7 +61,7 @@ class VoiceRecorder {
 
 // diňlenende ses ýazgy wideo bilen bilelikde oýnaýar
 @Composable
-fun VoiceSync(track: Track?, on: () -> Boolean, time: () -> Long) {
+fun VoiceSync(track: Track?, on: () -> Boolean, time: () -> Long, volume: () -> Float) {
     val ctx = LocalContext.current
     val player = remember(track?.uri) {
         track?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(it.uri)); prepare() } }
@@ -66,9 +71,10 @@ fun VoiceSync(track: Track?, on: () -> Boolean, time: () -> Long) {
         if (player != null && track != null) while (true) {
             withFrameMillis { }
             val t = time()
-            if (on() && t < track.len) {
-                if (!player.playWhenReady || kotlin.math.abs(player.currentPosition - t) > 700) {
-                    player.seekTo(t); player.play()
+            player.volume = volume()
+            if (on() && t < track.span) {
+                if (!player.playWhenReady || kotlin.math.abs(player.currentPosition - track.start - t) > 700) {
+                    player.seekTo(track.start + t); player.play()
                 }
             } else player.pause()
         }
@@ -78,22 +84,56 @@ fun VoiceSync(track: Track?, on: () -> Boolean, time: () -> Long) {
 // "Aýdym" we "Ses ýazgy" düwmeleri
 @Composable
 fun SoundButtons(recording: Boolean, canAdd: Boolean, music: () -> Unit, record: () -> Unit) {
-    val ctx = LocalContext.current
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) record() else Exporter.message = "Ses ýazmak üçin mikrofona rugsat gerek"
-    }
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
+    Row {
         SoundButton(Ic.MUSIC, "AÝDYM", Color(0xFF9B74C4), canAdd && !recording, music)
-        SoundButton(if (recording) Ic.PAUSE else Ic.MIC, if (recording) "SAKLA" else "ÝAZGY", Color(0xFFD9666A), true) {
-            if (recording || ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) record()
-            else ask.launch(Manifest.permission.RECORD_AUDIO)
+        SoundButton(Ic.MIC, "ÝAZGY", Color(0xFFD9666A), true, record)
+    }
+}
+
+// ✕ täzeden  ●/■  3 s  ✓
+@Composable
+fun RecordPanel(recording: Boolean, count: Int, wait: Boolean, toggleWait: () -> Unit, rec: () -> Unit,
+                cancel: () -> Unit, redo: () -> Unit, ok: () -> Unit) {
+    val ctx = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        if (yes) rec() else Exporter.message = "Ses ýazmak üçin mikrofona rugsat gerek"
+    }
+    val red = Color(0xFFF94144)
+    val idle = !recording && count == 0
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 20.dp), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        @Composable
+        fun side(show: Boolean, content: @Composable () -> Unit) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { if (show) content() }
         }
+        side(idle) { CircleIcon(Ic.CLOSE, "Ýatyr", Color.Transparent, 48.dp, onClick = cancel) }
+        side(idle) { CircleIcon(Ic.UNDO, "Täzeden", Color.Transparent, 48.dp, onClick = redo) }
+        Box(Modifier.size(68.dp).border(4.dp, Color.White, CircleShape).clip(CircleShape).clickable {
+            if (recording || count > 0 || ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) rec()
+            else ask.launch(Manifest.permission.RECORD_AUDIO)
+        }, contentAlignment = Alignment.Center) {
+            if (count > 0) Text("$count", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+            else Box(Modifier.size(if (recording) 26.dp else 52.dp)
+                .background(red, if (recording) RoundedCornerShape(4.dp) else CircleShape))
+        }
+        side(idle) { TextButton(toggleWait) { Text("3s", color = if (wait) red else Color.White) } }
+        side(idle) { CircleIcon(Ic.CHECK, "Taýýar", Color.Transparent, 48.dp, onClick = ok) }
+    }
+}
+
+@Composable
+fun SoundAction(icon: String, title: String, enabled: Boolean, click: () -> Unit) {
+    val tint = if (enabled) Color.White else Color.Gray
+    Column(Modifier.width(96.dp).clickable(enabled = enabled, onClick = click).padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        LineIcon(icon, tint, 28.dp)
+        Text(title, Modifier.padding(top = 8.dp), color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }
 }
 
 @Composable
 private fun SoundButton(icon: String, title: String, color: Color, enabled: Boolean, click: () -> Unit) {
-    Column(Modifier.width(96.dp).clickable(enabled = enabled, onClick = click).padding(vertical = 8.dp),
+    Column(Modifier.width(84.dp).clickable(enabled = enabled, onClick = click).padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         val tint = if (enabled) color else Color.Gray
         Row(verticalAlignment = Alignment.Bottom) {
