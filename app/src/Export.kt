@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 object Exporter {
     var progress by mutableStateOf<Int?>(null)
     var message by mutableStateOf<String?>(null)
+    var savedUri by mutableStateOf<Uri?>(null) // saklanan wideo: "Paýlaş" we "Aç" üçin
     private var transformer: Transformer? = null
     private var app: Context? = null
     var saving: Job? = null // galereýa göçürmek, muny hem ýatyryp bolýar
@@ -65,6 +66,7 @@ object Exporter {
     fun start(ctx: Context, m: Media, blocks: List<Style>, o: Options, duration: Long) {
         val c = ctx.applicationContext
         app = c
+        savedUri = null
         progress = 0
         try {
             transformer = export(c, m, blocks, duration, o) { error -> finish(error ?: "Saklandy: Movies/TextWideo") }
@@ -161,6 +163,7 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
                 Exporter.saving = CoroutineScope(Dispatchers.Main).launch {
                     val r = runCatching { withContext(Dispatchers.IO) { save(ctx, out) { ensureActive() } } }
                     ensureActive() // ýatyrylan bolsa, habar çykarylmaýar
+                    Exporter.savedUri = r.getOrNull()
                     done(r.exceptionOrNull()?.let { "Galereýa saklap bolmady: ${it.message}" })
                 }
             }
@@ -179,7 +182,7 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     return t
 }
 
-private fun save(ctx: Context, file: File, check: () -> Unit) {
+private fun save(ctx: Context, file: File, check: () -> Unit): Uri {
     val values = ContentValues().apply {
         put(MediaStore.Video.Media.DISPLAY_NAME, "text_${System.currentTimeMillis()}.mp4")
         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -207,4 +210,5 @@ private fun save(ctx: Context, file: File, check: () -> Unit) {
         throw e
     }
     file.delete()
+    return uri
 }
