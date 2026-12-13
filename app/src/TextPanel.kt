@@ -20,14 +20,16 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 
 // surat 1: giriziş meýdany, aşagynda ✕ gurallar ✓ zolagy, onuň aşagynda klawiatura
-private val tools = listOf(Ic.KEYBOARD to 0, Ic.PALETTE to 2, Ic.FONT to 1, Ic.STYLE to 3, Ic.ANIM to 4)
+private val tools = listOf(Ic.KEYBOARD to 0, Ic.PALETTE to 2, Ic.FONT to 1, Ic.STYLE to 3, Ic.ANIM to 4, Ic.TIMER to 5)
 
 @Composable
 fun TextEditor(
     blocks: Blocks, page: Int, setPage: (Int) -> Unit, pickFont: () -> Unit,
-    cancel: () -> Unit, done: () -> Unit, sync: () -> Unit,
+    cancel: () -> Unit, done: () -> Unit, sync: () -> Unit, duration: Long,
 ) {
     val s = blocks.current
     fun set(v: Style) { blocks.current = v }
@@ -82,6 +84,16 @@ fun TextEditor(
         }
         3 -> {
             val base = s.copy(color = -1, outline = false, neon = false, keep = false, shadow = true, back = 0)
+            Text("Tekst ölçegi")
+            Slider(s.size, { set(s.copy(size = it)) }, valueRange = 0.03f..0.25f)
+            Text("Deňleme")
+            chips {
+                listOf("Çepe" to 0, "Ortada" to 1, "Saga" to 2).forEach { (name, a) ->
+                    FilterChip(s.align == a, { set(s.copy(align = a)) }, { Text(name) })
+                }
+            }
+            Text("Setir aralygy: %.2f".format(java.util.Locale.US, s.spacing))
+            Slider(s.spacing, { set(s.copy(spacing = it)) }, valueRange = 0.9f..2.2f)
             Text("Taýýar nusgalar")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
@@ -98,6 +110,30 @@ fun TextEditor(
                 FilterChip(s.neon, { set(s.copy(neon = !s.neon)) }, { Text("Neon") })
                 FilterChip(s.keep, { set(s.copy(keep = !s.keep)) }, { Text("Okalany reňkli") })
             }
+        }
+        5 -> {
+            // tekstiň başlanýan we gutarýan wagtyny san bilen girizmek
+            fun fmt(ms: Long) = "%.2f".format(java.util.Locale.US, ms / 1000.0)
+            var from by remember(blocks.index, s.start) { mutableStateOf(fmt(s.start)) }
+            var to by remember(blocks.index, s.end) { mutableStateOf(fmt(s.end)) }
+            fun ms(v: String) = v.trim().replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toLong() }
+            Text("Wideonyň uzynlygy: ${fmt(duration)} sek")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(from, { from = it.take(8) }, Modifier.weight(1f), singleLine = true, label = { Text("Başy (sek)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                OutlinedTextField(to, { to = it.take(8) }, Modifier.weight(1f), singleLine = true, label = { Text("Soňy (sek)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            }
+            Button({
+                val a = ms(from) ?: s.start
+                val b = ms(to) ?: s.end
+                // sözme-söz sazlama (marks) saklanýar, diňe tekstiň gyralary üýtgeýär
+                val start = a.coerceIn(0L, maxOf(0L, duration - 300))
+                val end = b.coerceIn(minOf(duration, start + 300), duration)
+                set(s.copy(start = start, end = end))
+                from = fmt(start); to = fmt(end)
+                manager.clearFocus(); keyboard?.hide()
+            }, Modifier.fillMaxWidth()) { Text("Ulan") }
         }
         else -> {
             chips {
