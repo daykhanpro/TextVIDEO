@@ -43,11 +43,14 @@ fun PhotoPanel(
         0 -> {
             Text("${i + 1}-nji suratyň wagty: ${secText(sec)} s")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // slaýder 15 s çenli; uzagy galam bilen ýazylýar
-                Slider(sec.coerceIn(MIN_SEC, 15f), { setSeconds(i, (it * 2).roundToInt() / 2f) }, Modifier.weight(1f),
-                    valueRange = MIN_SEC..15f, steps = 28)
+                // slaýderiň çägi suratyň wagtyna görä giňelýär (iň az 30 s)
+                val top = remember(i, ask) { maxOf(30f, kotlin.math.ceil(sec * 1.5f)) }
+                val max = maxOf(top, sec)
+                Slider(sec.coerceIn(MIN_SEC, max), { setSeconds(i, (it * 2).roundToInt() / 2f) }, Modifier.weight(1f),
+                    valueRange = MIN_SEC..max)
                 PencilButton { ask = true }
             }
+            Nudge("Takyk sazlamak") { d -> setSeconds(i, ((sec * 10).roundToInt() + (d / 100).toInt()) / 10f) }
             OutlinedButton({ setAll(sec) }, Modifier.fillMaxWidth(), enabled = o.secs.any { it != sec }) {
                 Text("Hemme surata ${secText(sec)} s ber")
             }
@@ -189,10 +192,12 @@ private fun PhotoGrid(list: List<Bitmap>, picked: Int, secs: List<Float>, pick: 
 }
 
 @Composable
-fun CutPanel(o: Options, length: Long, replace: () -> Unit, addStart: () -> Unit, addEnd: () -> Unit, preview: (Long?) -> Unit, trim: (Long, Long) -> Unit) {
+fun CutPanel(o: Options, length: Long, replace: () -> Unit, addStart: () -> Unit, addEnd: () -> Unit, cutOut: (Long, Long) -> Unit, show: (Long) -> Unit, preview: (Long?) -> Unit, trim: (Long, Long) -> Unit) {
     var cut by remember(o.from, o.to) { mutableStateOf(o.from.toFloat()..o.to.toFloat()) }
-    Text("Wideony kesmek: %.1f – %.1f sek".format(cut.start / 1000f, cut.endInclusive / 1000f))
+    var short by remember { mutableStateOf(false) }
+    Text("Wideony kesmek: ${stamp(cut.start.toLong())} – ${stamp(cut.endInclusive.toLong())}")
     RangeSlider(cut, { new ->
+        short = false
         // süýşürilen tutawajyň ýerindäki kadr görkezilýär
         val t = if (new.start != cut.start) new.start else new.endInclusive - 50f
         cut = new
@@ -201,12 +206,58 @@ fun CutPanel(o: Options, length: Long, replace: () -> Unit, addStart: () -> Unit
         onValueChangeFinished = {
             preview(null)
             val a = cut.start.toLong(); val b = cut.endInclusive.toLong()
-            if (b - a >= 500) trim(a, b) else { cut = o.from.toFloat()..o.to.toFloat() }
+            if (b - a >= 500) trim(a, b) else { short = true; cut = o.from.toFloat()..o.to.toFloat() }
         })
+    fun move(da: Long, db: Long) {
+        val a = (o.from + da).coerceIn(0L, length); val b = (o.to + db).coerceIn(0L, length)
+        short = b - a < 500
+        if (!short) trim(a, b)
+    }
+    Nudge("Başy") { move(it, 0) }
+    Nudge("Soňy") { move(0, it) }
+    if (short) Text("Iň az 0.5 sekunt saýlaň", color = MaterialTheme.colorScheme.error)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(replace) { Text("Wideony çalyş") }
         OutlinedButton(addStart) { Text("Başyna wideo goş") }
         OutlinedButton(addEnd) { Text("Soňuna wideo goş") }
+    }
+    val len = o.to - o.from
+    // goşulan bölekleri aýratyn pozmak
+    val edges = listOf(0L) + o.joins.filter { it > o.from && it < o.to }.map { it - o.from } + len
+    if (edges.size > 2) for (i in 0 until edges.lastIndex) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Bölek ${i + 1}: ${stamp(edges[i])} – ${stamp(edges[i + 1])}", Modifier.weight(1f))
+        TextButton({ cutOut(edges[i], edges[i + 1]) }) { Text("Poz") }
+    }
+    if (len >= 1500) {
+        var hole by remember(o.from, o.to) { mutableStateOf(len / 3f..len * 2 / 3f) }
+        Text("Ortadan aýyrmak: ${stamp(hole.start.toLong())} – ${stamp(hole.endInclusive.toLong())}")
+        RangeSlider(hole, { new ->
+            val t = if (new.start != hole.start) new.start else new.endInclusive
+            hole = new
+            preview(o.from + t.toLong().coerceIn(0L, len - 50))
+        }, valueRange = 0f..len.toFloat(), onValueChangeFinished = { preview(null) })
+        Nudge("Başy") {
+            val x = (hole.start + it).coerceIn(0f, hole.endInclusive)
+            hole = x..hole.endInclusive; show(x.toLong())
+        }
+        Nudge("Soňy") {
+            val y = (hole.endInclusive + it).coerceIn(hole.start, len.toFloat())
+            hole = hole.start..y; show(y.toLong().coerceAtMost(len - 50))
+        }
+        Button({ cutOut(hole.start.toLong(), hole.endInclusive.toLong()) },
+            enabled = hole.endInclusive - hole.start >= 100f) { Text("Saýlanan bölegi aýyr") }
+    }
+}
+
+private fun stamp(ms: Long) = "%02d:%02d.%d".format(ms / 60000, ms / 1000 % 60, ms / 100 % 10)
+
+// 0.1 sekuntlyk takyk süýşürmek
+@Composable
+private fun Nudge(name: String, move: (Long) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(name, Modifier.weight(1f))
+        OutlinedButton({ move(-100) }) { Text("−0.1") }
+        OutlinedButton({ move(100) }) { Text("+0.1") }
     }
 }
 
@@ -222,11 +273,12 @@ fun SizePanel(ratio: Float, hint: String? = null, set: (Float) -> Unit) {
 }
 
 @Composable
-fun SavePanel(res: Int, setRes: (Int) -> Unit, edge: @Composable () -> Unit, save: () -> Unit) {
+fun SavePanel(res: Int, sizeMb: Float, setRes: (Int) -> Unit, edge: @Composable () -> Unit, save: () -> Unit) {
     Text("Hili")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(360, 480, 720, 1080).forEach { q -> FilterChip(res == q, { setRes(q) }, { Text("${q}p") }) }
     }
     edge()
+    Text(if (sizeMb < 1f) "Takmynan göwrümi: 1 MB-dan az" else "Takmynan göwrümi: ${sizeMb.toInt()} MB")
     Button(save, Modifier.fillMaxWidth()) { Text("Wideony sakla") }
 }
