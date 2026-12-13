@@ -16,6 +16,8 @@ enum class Back(val title: String) { BLACK("Gara zolak"), BLUR("Bulaşyk fon"), 
 data class Look(
     val zoom: Float = 1f, val x: Float = 0f, val y: Float = 0f, val turn: Int = 0, val angle: Float = 0f,
     val back: Back = Back.BLACK, val trans: Trans? = null, val transSec: Float? = null,
+    val motion: Motion = Motion.NONE, val motionPower: Float = 1f,
+    val tone: Tone = Tone.NONE, val bright: Float = 0f, val contrast: Float = 1f, val sat: Float = 1f,
 )
 
 fun Options.look(i: Int) = looks.getOrElse(i) { Look() }
@@ -37,6 +39,20 @@ fun photoStart(secs: List<Float>, i: Int) = secs.take(i).totalMs()
 
 // geçiş gutarandan soň surat doly görünýän pursat
 fun photoShown(o: Options, i: Int) = photoStart(o.secs, i) + if (i > 0) transMs(o, i) else 0L
+
+// i-nji suratyn oz wagtyndaky ilerlemesi: 0 (basy) .. 1 (ahyry)
+fun progressOf(o: Options, i: Int, time: Long): Float {
+    val d = o.secs.getOrElse(i) { 0f }.ms()
+    return if (d <= 0L) 0f else ((time - photoStart(o.secs, i)) / d.toFloat()).coerceIn(0f, 1f)
+}
+
+// kadr bir suratyn hereketsiz gorunusi bolsa, onun indeksi (eksportda gaytadan cyzylmaz); hereket ya-da gecis bolsa -1
+fun staticSlide(o: Options, count: Int, time: Long): Int {
+    val i = photoAt(o.secs, time).coerceAtMost(count - 1)
+    if (o.look(i).motion != Motion.NONE) return -1
+    if (i > 0 && o.transOf(i) != Trans.NONE && time - photoStart(o.secs, i) < transMs(o, i)) return -1
+    return i
+}
 
 fun photoAt(secs: List<Float>, time: Long): Int {
     var end = 0L
@@ -69,8 +85,10 @@ private fun blurred(b: Bitmap): Bitmap = blurCache.get(b) ?: run {
 }
 
 // bir suratyň kadry: fon we surat
-private fun page(c: Canvas, w: Float, h: Float, b: Bitmap, l: Look) {
+private fun page(c: Canvas, w: Float, h: Float, b: Bitmap, l: Look, progress: Float) {
     val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    p.colorFilter = l.colorFilter()
+    val (zm, dx, dy) = l.motionAt(progress)
     c.save()
     c.clipRect(0f, 0f, w, h)
     if (l.back == Back.BLUR) {
@@ -82,8 +100,8 @@ private fun page(c: Canvas, w: Float, h: Float, b: Bitmap, l: Look) {
     val side = l.turn % 2 != 0
     val bw = (if (side) b.height else b.width).toFloat()
     val bh = (if (side) b.width else b.height).toFloat()
-    val k = (if (l.back == Back.FILL) maxOf(w / bw, h / bh) else minOf(w / bw, h / bh)) * l.zoom
-    c.translate(w / 2 + l.x * w, h / 2 + l.y * h)
+    val k = (if (l.back == Back.FILL) maxOf(w / bw, h / bh) else minOf(w / bw, h / bh)) * l.zoom * zm
+    c.translate(w / 2 + (l.x + dx) * w, h / 2 + (l.y + dy) * h)
     // kiçijik gyşarma hasaba alynmaýar
     c.rotate(l.turn * 90f + if (abs(l.angle) < 4f) 0f else l.angle)
     c.scale(k, k)
@@ -102,7 +120,7 @@ fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, o: Options, 
             this.alpha = (alpha * 255 + 0.5f).toInt()
             if (add) xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
         }) else c.save()
-        page(c, w, h, photos[n], o.look(n))
+        page(c, w, h, photos[n], o.look(n), progressOf(o, n, time))
         c.restoreToCount(count)
     }
     fun moved(change: () -> Unit, draw: () -> Unit) {
@@ -139,4 +157,19 @@ fun drawSlides(c: Canvas, w: Float, h: Float, photos: List<Bitmap>, o: Options, 
         }
         Trans.BLACK -> if (t < 0.5f) show(i - 1, 1f - 2 * t) else show(i, 2 * t - 1)
     }
+}
+
+// wideonyn basynda/ahyrynda garadan acylmak/garalmak: 0 = acyk, 1 = doly gara
+const val EDGE_FADE_MS = 700f
+
+fun edgeFade(o: Options, duration: Long, time: Long): Float {
+    var a = 0f
+    if (o.edgeIn) a = maxOf(a, 1f - time / EDGE_FADE_MS)
+    if (o.edgeOut) a = maxOf(a, 1f - (duration - time) / EDGE_FADE_MS)
+    return a.coerceIn(0f, 1f)
+}
+
+fun drawEdgeFade(c: Canvas, w: Float, h: Float, a: Float) {
+    if (a <= 0f) return
+    c.drawRect(0f, 0f, w, h, Paint().apply { color = Color.BLACK; alpha = (a * 255 + 0.5f).toInt() })
 }
