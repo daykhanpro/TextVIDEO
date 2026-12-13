@@ -26,7 +26,10 @@ import kotlin.math.abs
 
 private enum class Drag { SCRUB, SELECT, START, END, MOVE }
 
-private const val MAX_ROWS = 4
+private const val MAX_ROWS = 8
+
+// hatarlar köp bolsa, tekst meýdany ulalman, hatarlar inçelýär (iň köp 128dp)
+private fun rowHeight(shown: Int) = minOf(32f, 128f / shown)
 
 // wagty üst-üste düşmeýän tekstler bir hatarda yzly-yzyna durýar; üst-üste düşenler aşak geçýär
 private fun trackRows(list: List<Style>): IntArray {
@@ -90,10 +93,9 @@ fun Timeline(
     val layout = makePlan(blocks.list, blocks.index)
     val addNow by rememberUpdatedState(onAdd)
     val photoTap by rememberUpdatedState(onPhoto)
-    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * 32).dp).pointerInput(length, enabled, secs) {
+    Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * rowHeight(layout.shown)).dp).pointerInput(length, enabled, secs) {
         if (!enabled) return@pointerInput
         val textTop = 70.dp.toPx()
-        val rowH = 32.dp.toPx()
         val near = 20.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown()
@@ -105,6 +107,7 @@ fun Timeline(
             val plusLeft = px(0L) - tile - 10.dp.toPx()
             val addTap = addNow != null && at.y in 18.dp.toPx()..(18.dp.toPx() + tile) && at.x in plusLeft..(plusLeft + tile)
             val plan = makePlan(blocks.list, blocks.index)
+            val rowH = rowHeight(plan.shown).dp.toPx()
             val line = if (at.y >= textTop) ((at.y - textTop) / rowH).toInt() + plan.first else -1
             var hitIdx = -1
             var grab = Drag.SCRUB
@@ -242,23 +245,25 @@ fun Timeline(
         // tekst hatarlary
         val round = CornerRadius(6.dp.toPx())
         ink.color = -1
-        ink.textSize = 13.dp.toPx()
+        val rh = rowHeight(layout.shown).dp.toPx()
+        val bar = rh - 4.dp.toPx()
+        ink.textSize = minOf(13.dp.toPx(), bar * 0.46f)
         for (i in blocks.list.indices) {
             val s = blocks.list[i]
             if (s.text.isBlank()) continue
             val line = layout.rows.getOrElse(i) { -1 } - layout.first
             if (line !in 0 until layout.shown) continue
-            val y = 70.dp.toPx() + line * 32.dp.toPx()
+            val y = 70.dp.toPx() + line * rh
             val a = px(s.start)
             val z = px(s.end)
             val selected = blocks.selected && i == blocks.index
-            drawRoundRect(if (selected) Color(0xFF82B374) else Color(0xFF4E6B46), Offset(a, y), Size(z - a, 28.dp.toPx()), round)
+            drawRoundRect(if (selected) Color(0xFF82B374) else Color(0xFF4E6B46), Offset(a, y), Size(z - a, bar), round)
             canvas.save()
-            canvas.clipRect(a, y, z, y + 28.dp.toPx())
-            canvas.drawText(s.text.replace('\n', ' '), maxOf(a, 0f) + 10.dp.toPx(), y + 19.dp.toPx(), ink)
+            canvas.clipRect(a, y, z, y + bar)
+            canvas.drawText(s.text.replace('\n', ' '), maxOf(a, 0f) + 10.dp.toPx(), y + bar * 0.68f, ink)
             canvas.restore()
             if (selected) listOf(a, z).forEach {
-                drawRoundRect(Color.White, Offset(it - 6.dp.toPx(), y), Size(12.dp.toPx(), 28.dp.toPx()), round)
+                drawRoundRect(Color.White, Offset(it - 6.dp.toPx(), y), Size(12.dp.toPx(), bar), round)
             }
         }
 
