@@ -126,7 +126,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
             .putOpt("marks", s.marks?.let { JSONArray(it) }))
     }
     val json = JSONObject().put("photos", m.photos?.size ?: 0).put("files", JSONArray(photoFiles)).putOpt("video", video).put("blocks", list)
-        .put("mediaRatio", m.ratio.toDouble()).put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
+        .put("mediaRatio", m.ratio.toDouble()).put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to).put("joins", JSONArray(o.joins))
         .put("tracks", tracks).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
         .put("looks", JSONArray().also { a ->
             o.looks.forEach { l ->
@@ -211,6 +211,7 @@ fun loadProject(ctx: Context, id: String): Project {
         looks = looks, transSec = j.optDouble("transSec", 0.6).toFloat(),
         edgeIn = j.optBoolean("edgeIn"), edgeOut = j.optBoolean("edgeOut"),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
+        joins = j.optJSONArray("joins")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
                 val t = a.getJSONObject(n)
