@@ -73,14 +73,25 @@ fun PhotoPanel(
 }
 
 @Composable
-fun CutPanel(o: Options, length: Long, trim: (Long, Long) -> Unit) {
+fun CutPanel(o: Options, length: Long, replace: () -> Unit, addStart: () -> Unit, addEnd: () -> Unit, preview: (Long?) -> Unit, trim: (Long, Long) -> Unit) {
     var cut by remember(o.from, o.to) { mutableStateOf(o.from.toFloat()..o.to.toFloat()) }
     Text("Wideony kesmek: %.1f – %.1f sek".format(cut.start / 1000f, cut.endInclusive / 1000f))
-    RangeSlider(cut, { cut = it }, valueRange = 0f..length.toFloat().coerceAtLeast(1f),
+    RangeSlider(cut, { new ->
+        // süýşürilen tutawajyň ýerindäki kadr görkezilýär
+        val t = if (new.start != cut.start) new.start else new.endInclusive - 50f
+        cut = new
+        preview(t.toLong().coerceIn(0L, length))
+    }, valueRange = 0f..length.toFloat().coerceAtLeast(1f),
         onValueChangeFinished = {
+            preview(null)
             val a = cut.start.toLong(); val b = cut.endInclusive.toLong()
             if (b - a >= 500) trim(a, b) else { cut = o.from.toFloat()..o.to.toFloat() }
         })
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(replace) { Text("Wideony çalyş") }
+        OutlinedButton(addStart) { Text("Başyna wideo goş") }
+        OutlinedButton(addEnd) { Text("Soňuna wideo goş") }
+    }
 }
 
 @Composable
