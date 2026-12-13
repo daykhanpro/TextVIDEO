@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class Drag { SCRUB, SELECT, START, END, MOVE }
 
@@ -58,7 +59,7 @@ private fun makePlan(list: List<Style>, selected: Int): Plan {
 fun Timeline(
     media: Media, from: Long, blocks: Blocks, duration: Long, time: () -> Long,
     enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit, onAdd: (() -> Unit)? = null,
-    secs: List<Int> = emptyList(), onPhoto: (Int) -> Unit = {},
+    secs: List<Float> = emptyList(), onPhoto: (Int) -> Unit = {}, onResize: (Int, Float) -> Unit = { _, _ -> },
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
@@ -93,6 +94,9 @@ fun Timeline(
     val layout = makePlan(blocks.list, blocks.index)
     val addNow by rememberUpdatedState(onAdd)
     val photoTap by rememberUpdatedState(onPhoto)
+    val resizeNow by rememberUpdatedState(onResize)
+    // süýrelýän gyra: (surat, täze sekunt); barmak göterilende ýazylýar
+    var resize by remember { mutableStateOf<Pair<Int, Float>?>(null) }
     Canvas(Modifier.fillMaxWidth().height((70 + layout.shown * rowHeight(layout.shown)).dp).pointerInput(length, enabled, secs) {
         if (!enabled) return@pointerInput
         val textTop = 70.dp.toPx()
@@ -131,6 +135,12 @@ fun Timeline(
                 }
             }
             val hit = blocks.list.getOrNull(hitIdx)
+            // suratyň sag gyrasy tutuldymy
+            resize = null
+            val edge = if (media.photos != null && at.y in 18.dp.toPx()..66.dp.toPx())
+                secs.indices.minByOrNull { abs(at.x - px(photoStart(secs, it + 1))) }
+                    ?.takeIf { abs(at.x - px(photoStart(secs, it + 1))) < 16.dp.toPx() }
+            else null
             var moved = false
             var pinch = false
             var total = 0f
@@ -140,6 +150,7 @@ fun Timeline(
                 if (pressed.isEmpty()) break
                 if (pressed.size > 1) {
                     pinch = true
+                    resize = null
                     pps = (pps * e.calculateZoom()).coerceIn(10 * density, 200 * density)
                 } else if (!pinch) {
                     total += pressed[0].positionChange().x
@@ -147,7 +158,9 @@ fun Timeline(
                     if (!moved) pause()
                     moved = true
                     val delta = (total * 1000 / pps).toLong()
-                    if (grab == Drag.SCRUB || grab == Drag.SELECT) {
+                    if (edge != null) {
+                        resize = edge to (((secs[edge] + total / pps) * 2).roundToInt() / 2f).coerceAtLeast(MIN_SEC)
+                    } else if (grab == Drag.SCRUB || grab == Drag.SELECT) {
                         seek((now - delta).coerceIn(0L, maxOf(0L, length - 1)))
                     } else if (hit != null) {
                         var start = hit.start
@@ -166,6 +179,8 @@ fun Timeline(
                 }
                 e.changes.forEach { it.consume() }
             }
+            resize?.let { (i, n) -> resizeNow(i, n) }
+            resize = null
             if (!moved && !pinch) {
                 val tapped = now + ((at.x - size.width / 2f) * 1000 / pps).toLong()
                 if (addTap) addNow?.invoke()
@@ -187,10 +202,9 @@ fun Timeline(
 
         // sekunt belgileri
         val step = listOf(1, 2, 5, 10, 30, 60).firstOrNull { it * pps >= 56.dp.toPx() } ?: 60
-        var sec = 0
-        while (sec * 1000L <= length) {
-            val x = px(sec * 1000L)
-            if (x > -60.dp.toPx() && x < size.width) canvas.drawText("%02d:%02d".format(sec / 60, sec % 60), x, 12.dp.toPx(), ink)
+        var sec = maxOf(0L, (now - (mid * 1000 / pps).toLong()) / 1000 / step - 1) * step
+        while (sec * 1000L <= length && px(sec * 1000L) < size.width) {
+            canvas.drawText("%02d:%02d".format(sec / 60, sec % 60), px(sec * 1000L), 12.dp.toPx(), ink)
             sec += step
         }
 
@@ -198,7 +212,9 @@ fun Timeline(
         val top = 18.dp.toPx()
         val tile = 48.dp.toPx()
         val begin = px(0)
-        val end = px(length)
+        // süýrelýän wagtynda täze uzynlyk görkezilýär
+        val shown = resize?.let { (i, n) -> secs.mapIndexed { x, v -> if (x == i) n else v } } ?: secs
+        val end = if (media.photos != null) px(shown.totalMs()) else px(length)
         drawRect(Color(0xFF333333), Offset(begin, top), Size(end - begin, tile))
         canvas.save()
         canvas.clipRect(maxOf(0f, begin), top, minOf(size.width, end), top + tile)
@@ -211,12 +227,12 @@ fun Timeline(
         val photos = media.photos
         if (photos != null) photos.forEachIndexed { i, b ->
             // her foto öz wagtyna görä ýer tutýar
-            val a = px(photoStart(secs, i))
-            val z = a + secs.getOrElse(i) { 3 } * pps
+            val a = px(photoStart(shown, i))
+            val z = a + shown.getOrElse(i) { 3f } * pps
             if (z > 0 && a < size.width) {
                 canvas.save()
                 canvas.clipRect(a, top, z, top + tile)
-                var x = a
+                var x = a + tile * maxOf(0, (-a / tile).toInt())
                 while (x < minOf(size.width, z)) { if (x + tile > 0) frame(b, x); x += tile }
                 canvas.restore()
                 drawLine(Color.White, Offset(z, top), Offset(z, top + tile), 2.dp.toPx())
@@ -230,6 +246,16 @@ fun Timeline(
             }
         }
         canvas.restore()
+
+        // süýräp bolýan gyralar we täze wagt
+        if (photos != null) shown.indices.forEach { i ->
+            val x = px(photoStart(shown, i + 1))
+            val on = resize?.first == i
+            drawRoundRect(if (on) Color(0xFFFFEB3B) else Color.White, Offset(x - 4.dp.toPx(), top + 10.dp.toPx()),
+                Size(8.dp.toPx(), tile - 20.dp.toPx()), CornerRadius(4.dp.toPx()))
+            if (on) canvas.drawText("${secText(shown[i])} s", x - 10.dp.toPx(), top + tile + 4.dp.toPx(),
+                Paint(ink).apply { color = 0xFFFFEB3B.toInt(); textSize = 14.dp.toPx() })
+        }
 
         // "+" : täze surat goşmak
         if (onAdd != null) {
