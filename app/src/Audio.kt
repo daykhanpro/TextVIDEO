@@ -2,6 +2,7 @@
 
 package com.beehepbe.textwideo
 
+import androidx.compose.foundation.background
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -35,14 +36,13 @@ import androidx.media3.transformer.Effects
 import kotlinx.coroutines.*
 import java.nio.ByteBuffer
 
-private const val FADE = 2000f
 
 // ýuwaş-ýuwaşdan başlamak we gutarmak
 fun fadeGain(t: Long, total: Long, o: Options): Float {
-    val len = minOf(FADE, total / 2f).coerceAtLeast(1f)
+    fun len(sec: Float) = minOf(sec * 1000f, total / 2f).coerceAtLeast(1f)
     var g = 1f
-    if (o.fadeIn) g = minOf(g, t / len)
-    if (o.fadeOut) g = minOf(g, (total - t) / len)
+    if (o.fadeIn) g = minOf(g, t / len(o.fadeInSec))
+    if (o.fadeOut) g = minOf(g, (total - t) / len(o.fadeOutSec))
     return g.coerceIn(0f, 1f)
 }
 
@@ -116,7 +116,7 @@ fun songInfo(ctx: Context, uri: Uri): Song {
 }
 
 // ses tolkuny: faýl dekodlanyp, her bölegiň iň gaty sesi alynýar
-private suspend fun waveform(ctx: Context, uri: Uri, length: Long, bars: Int = 160): List<Float> = withContext(Dispatchers.IO) {
+suspend fun waveform(ctx: Context, uri: Uri, length: Long, bars: Int = 160): List<Float> = withContext(Dispatchers.IO) {
     val peaks = FloatArray(bars)
     val ex = MediaExtractor()
     var codec: MediaCodec? = null
@@ -165,38 +165,59 @@ private suspend fun waveform(ctx: Context, uri: Uri, length: Long, bars: Int = 1
 
 private fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
+// bir aýdymy redaktirlemek meýdany
 @Composable
-fun AudioPanel(o: Options, duration: Long, hasVideo: Boolean, pick: () -> Unit, set: (Options) -> Unit) {
-    o.tracks.forEachIndexed { i, track ->
-        key(i, track.uri) {
-            TrackRow(track, { n -> set(o.copy(tracks = o.tracks.mapIndexed { x, old -> if (x == i) n else old })) },
-                { set(o.copy(tracks = o.tracks.filterIndexed { x, _ -> x != i })) })
+fun SongEditor(o: Options, index: Int, duration: Long, set: (Options) -> Unit, done: () -> Unit) {
+    val voice = index < 0
+    val track = (if (voice) o.voice else o.tracks.getOrNull(index)) ?: return
+    val accent = if (voice) Color(0xFFD9666A) else Color(0xFF9B74C4)
+    Column(Modifier.fillMaxWidth().background(Color(0xFF272727)).padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (voice) "01" else track.name, Modifier.weight(1f), color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium)
+            CircleIcon(Ic.CHECK, "Taýýar", Color.Transparent, 44.dp, onClick = done)
+        }
+        Text("Wideonyň uzynlygy ${clock(duration)}", Modifier.align(Alignment.End), style = MaterialTheme.typography.labelMedium)
+        key(index, track.uri) {
+            TrackRow(track, accent) { n ->
+                set(if (voice) o.copy(voice = n) else o.copy(tracks = o.tracks.mapIndexed { x, old -> if (x == index) n else old }))
+            }
+        }
+        Volume("Sesi", if (voice) o.voiceVol else o.musicVol) { set(if (voice) o.copy(voiceVol = it) else o.copy(musicVol = it)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            val up = if (voice) o.voiceFadeIn else if (o.fadeIn) o.fadeInSec else 0f
+            val down = if (voice) o.voiceFadeOut else if (o.fadeOut) o.fadeOutSec else 0f
+            Fade("Ýuwaş başlamak", up, Modifier.weight(1f)) {
+                set(if (voice) o.copy(voiceFadeIn = it) else o.copy(fadeIn = it > 0f, fadeInSec = it))
+            }
+            Fade("Ýuwaş gutarmak", down, Modifier.weight(1f)) {
+                set(if (voice) o.copy(voiceFadeOut = it) else o.copy(fadeOut = it > 0f, fadeOutSec = it))
+            }
         }
     }
-    if (o.tracks.isNotEmpty()) {
-        if (o.tracks.size > 1) Text("Aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar.",
-            color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-        Volume("Aýdymyň sesi", o.musicVol) { set(o.copy(musicVol = it)) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(o.fadeIn, { set(o.copy(fadeIn = !o.fadeIn)) }, { Text("Ýuwaş başlasyn") })
-            FilterChip(o.fadeOut, { set(o.copy(fadeOut = !o.fadeOut)) }, { Text("Ýuwaş gutarsyn") })
-        }
+}
+
+// ses ýazgynyň gatylygy (t = ýazgynyň wideodaky wagty)
+fun voiceGain(t: Long, total: Long, o: Options): Float {
+    var g = 1f
+    if (o.voiceFadeIn > 0f) g = minOf(g, t / (o.voiceFadeIn * 1000f))
+    if (o.voiceFadeOut > 0f) g = minOf(g, (total - t) / (o.voiceFadeOut * 1000f))
+    return o.voiceVol * g.coerceIn(0f, 1f)
+}
+
+@Composable
+private fun Fade(title: String, sec: Float, modifier: Modifier, set: (Float) -> Unit) {
+    Column(modifier) {
+        Text("$title %.1f s".format(sec), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Slider(sec, { set((it * 10).toInt() / 10f) }, valueRange = 0f..5f)
     }
-    if (hasVideo) Volume("Wideonyň sesi", o.videoVol) { set(o.copy(videoVol = it)) }
 }
 
 // bir aýdym: ses tolkuny, başlaýan we gutarýan ýeri (tutawajlary süýşüriň ýa-da basyň)
 @Composable
-private fun TrackRow(track: Track, change: (Track) -> Unit, remove: () -> Unit) {
+private fun TrackRow(track: Track, accent: Color, change: (Track) -> Unit) {
     val ctx = LocalContext.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        CircleIcon(Ic.MUSIC, "Aýdym", Color(0xFFC4704F), 40.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(clock(track.len), color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-        }
-        CircleIcon(Ic.TRASH, "Aýyr", Color(0xFFE5503C), 36.dp, onClick = remove)
-    }
     var peaks by remember(track.uri) { mutableStateOf<List<Float>?>(null) }
     LaunchedEffect(track.uri) { peaks = waveform(ctx, track.uri, track.len) }
     val length = track.len.coerceAtLeast(1)
@@ -233,11 +254,11 @@ private fun TrackRow(track: Track, change: (Track) -> Unit, remove: () -> Unit) 
         val step = size.width / list.size
         val from = size.width * a / length
         val to = size.width * b / length
-        drawRoundRect(Color(0x337C5CFF), Offset(from, 0f), Size(to - from, size.height), CornerRadius(6.dp.toPx()))
+        drawRoundRect(accent.copy(alpha = 0.3f), Offset(from, 0f), Size(to - from, size.height), CornerRadius(6.dp.toPx()))
         list.forEachIndexed { i, p ->
             val x = i * step
             val h = maxOf(2.dp.toPx(), p * size.height)
-            drawRect(if (x in from..to) Color(0xFF9D85FF) else Color(0xFF55555C), Offset(x, (size.height - h) / 2), Size(step * 0.65f, h))
+            drawRect(if (x in from..to) accent else Color(0xFF55555C), Offset(x, (size.height - h) / 2), Size(step * 0.65f, h))
         }
         drawRect(Color.White, Offset(from, 0f), Size(2.dp.toPx(), size.height))
         drawRect(Color.White, Offset(to - 2.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
@@ -247,7 +268,7 @@ private fun TrackRow(track: Track, change: (Track) -> Unit, remove: () -> Unit) 
 }
 
 @Composable
-private fun Volume(title: String, value: Float, set: (Float) -> Unit) {
+fun Volume(title: String, value: Float, set: (Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.width(110.dp), style = MaterialTheme.typography.labelMedium)
         Slider(value, set, Modifier.weight(1f))
