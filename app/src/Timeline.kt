@@ -5,6 +5,9 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -55,16 +58,29 @@ private fun makePlan(list: List<Style>, selected: Int): Plan {
 }
 
 // ak çyzyk ortada durýar, zolak süýşýär; iki barmak bilen ulaldylýar
+// ulaldylan ölçeg panel ýapylyp açylanda hem saklanýar
+private var savedPps: Float? = null
+
 @Composable
 fun Timeline(
     media: Media, from: Long, blocks: Blocks, duration: Long, time: () -> Long,
     enabled: Boolean, pause: () -> Unit, seek: (Long) -> Unit, onAdd: (() -> Unit)? = null,
     secs: List<Float> = emptyList(), onPhoto: (Int) -> Unit = {}, onResize: (Int, Float) -> Unit = { _, _ -> },
+    playing: Boolean = false,
+    onMove: (Int, Int) -> Unit = { _, _ -> },
 ) {
+    // barmak goýberilenden soň inersiýa bilen süýşmek
+    val scope = rememberCoroutineScope()
+    val fling = remember { arrayOfNulls<Job>(1) }
+    LaunchedEffect(playing) { if (playing) fling[0]?.cancel() }
+    val moveNow by rememberUpdatedState(onMove)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // süýrelýän surat: (nireden, nirä)
+    var lift by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
     val length = duration.coerceAtLeast(1)
-    var pps by remember { mutableFloatStateOf(60 * density) } // 1 sekuntda piksel
+    var pps by remember { mutableFloatStateOf(savedPps ?: (60 * density)) } // 1 sekuntda piksel
 
     // wideonyň kiçi kadrlary
     val count = (length / 1000).toInt().coerceIn(1, 40)
@@ -103,6 +119,9 @@ fun Timeline(
         val near = 20.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown()
+            val stopped = fling[0]?.isActive == true // diňe togtatmak üçin basylan
+            fling[0]?.cancel()
+            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
             val now = time()
             val at = down.position
             fun px(t: Long) = size.width / 2f + (t - now) * pps / 1000
@@ -144,7 +163,46 @@ fun Timeline(
             var moved = false
             var pinch = false
             var total = 0f
-            while (true) {
+            var up = false
+            // suratyň üstünde basyp saklansa, ony süýräp ýerini çalşyp bolýar
+            val pressedAt = now + ((at.x - size.width / 2f) * 1000 / pps).toLong()
+            if (media.photos != null && secs.size > 1 && edge == null &&
+                at.y in 18.dp.toPx()..66.dp.toPx() && pressedAt >= 0 && pressedAt < length) {
+                val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val down1 = e.changes.filter { it.pressed }
+                        if (down1.isEmpty()) { up = true; break }
+                        if (down1.size > 1) break
+                        val d = down1[0].position - at
+                        if (abs(d.x) > viewConfiguration.touchSlop || abs(d.y) > viewConfiguration.touchSlop) {
+                            total = d.x
+                            break
+                        }
+                    }
+                } == null
+                if (held) {
+                    val source = photoAt(secs, pressedAt)
+                    var target = source
+                    pause()
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    lift = source to target
+                    try {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val c = e.changes.firstOrNull { it.id == down.id } ?: break
+                            e.changes.forEach { it.consume() }
+                            if (!c.pressed) { if (target != source) moveNow(source, target); break }
+                            val t = now + ((c.position.x - size.width / 2f) * 1000 / pps).toLong()
+                            target = photoAt(secs, t.coerceIn(0L, length - 1))
+                            lift = source to target
+                        }
+                    } finally { lift = null }
+                    up = true
+                    moved = true
+                }
+            }
+            while (!up) {
                 val e = awaitPointerEvent()
                 val pressed = e.changes.filter { it.pressed }
                 if (pressed.isEmpty()) break
@@ -152,8 +210,10 @@ fun Timeline(
                     pinch = true
                     resize = null
                     pps = (pps * e.calculateZoom()).coerceIn(10 * density, 200 * density)
+                    savedPps = pps
                 } else if (!pinch) {
                     total += pressed[0].positionChange().x
+                    tracker.addPosition(pressed[0].uptimeMillis, pressed[0].position)
                     if (!moved && abs(total) < viewConfiguration.touchSlop) continue
                     if (!moved) pause()
                     moved = true
@@ -181,7 +241,21 @@ fun Timeline(
             }
             resize?.let { (i, n) -> resizeNow(i, n) }
             resize = null
-            if (!moved && !pinch) {
+            if (moved && !pinch && !up && edge == null && (grab == Drag.SCRUB || grab == Drag.SELECT)) {
+                val speed = tracker.calculateVelocity().x
+                if (abs(speed) > 300 * density) {
+                    val from0 = time()
+                    val zoom = pps
+                    fling[0] = scope.launch {
+                        AnimationState(0f, speed).animateDecay(exponentialDecay()) {
+                            val t = from0 - (value * 1000 / zoom).toLong()
+                            seek(t.coerceIn(0L, maxOf(0L, length - 1)))
+                            if (t <= 0 || t >= length - 1) cancelAnimation()
+                        }
+                    }
+                }
+            }
+            if (!moved && !pinch && !stopped) {
                 val tapped = now + ((at.x - size.width / 2f) * 1000 / pps).toLong()
                 if (addTap) addNow?.invoke()
                 else if (media.photos != null && at.y in 18.dp.toPx()..66.dp.toPx() && tapped >= 0 && tapped < length)
@@ -255,6 +329,19 @@ fun Timeline(
                 Size(8.dp.toPx(), tile - 20.dp.toPx()), CornerRadius(4.dp.toPx()))
             if (on) canvas.drawText("${secText(shown[i])} s", x - 10.dp.toPx(), top + tile + 4.dp.toPx(),
                 Paint(ink).apply { color = 0xFFFFEB3B.toInt(); textSize = 14.dp.toPx() })
+        }
+
+        // süýrelýän surat we onuň täze ýeri
+        lift?.let { (a, b) ->
+            if (photos != null && a in secs.indices && b in secs.indices) {
+                val left = px(photoStart(secs, a))
+                drawRect(Color(0xFFFFEB3B), Offset(left, top), Size(px(photoStart(secs, a + 1)) - left, tile),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+                if (a != b) {
+                    val x = px(photoStart(secs, if (b > a) b + 1 else b))
+                    drawLine(Color(0xFF00E5FF), Offset(x, top - 4.dp.toPx()), Offset(x, top + tile + 4.dp.toPx()), 4.dp.toPx())
+                }
+            }
         }
 
         // "+" : täze surat goşmak
