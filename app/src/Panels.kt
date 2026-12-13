@@ -262,12 +262,31 @@ private fun Nudge(name: String, move: (Long) -> Unit) {
 }
 
 @Composable
-fun SizePanel(ratio: Float, hint: String? = null, set: (Float) -> Unit) {
-    Text("Ekran ölçegi")
+fun SizePanel(ratio: Float, hint: String? = null, time: Long, duration: Long, seek: (Long) -> Unit, full: () -> Unit, set: (Float) -> Unit) {
+    val white = androidx.compose.ui.graphics.Color.White
+    val end = maxOf(1L, duration - 1)
+    // başyna, ahyryna, slaýder, doly ekran
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircleIcon(Ic.JUMP_START, "Başyna", androidx.compose.ui.graphics.Color.Transparent, 44.dp, onClick = { seek(0) })
+        CircleIcon(Ic.JUMP_END, "Ahyryna", androidx.compose.ui.graphics.Color.Transparent, 44.dp, onClick = { seek(end) })
+        Slider(time.coerceIn(0L, end).toFloat(), { seek(it.toLong()) }, Modifier.weight(1f).padding(horizontal = 8.dp),
+            valueRange = 0f..end.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = white, activeTrackColor = white))
+        CircleIcon(Ic.FULL, "Doly ekran", androidx.compose.ui.graphics.Color.Transparent, 44.dp, onClick = full)
+    }
     if (hint != null) Text(hint, style = MaterialTheme.typography.labelSmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("Asyl" to 0f, "9:16" to 9f / 16, "1:1" to 1f, "16:9" to 16f / 9).forEach { (name, r) ->
-            FilterChip(ratio == r, { set(r) }, { Text(name) })
+    // her düwmäniň görnüşi öz ölçegine laýyk
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+        listOf("Asyl" to 0f, "1:1" to 1f, "4:5" to 4f / 5, "9:16" to 9f / 16, "16:9" to 16f / 9, "3:4" to 3f / 4,
+            "4:3" to 4f / 3, "2:3" to 2f / 3, "3:2" to 3f / 2, "2.35:1" to 2.35f, "2:1" to 2f).forEach { (name, r) ->
+            val k = if (r > 0f) kotlin.math.sqrt(r) else 1f
+            val on = ratio == r
+            Box(Modifier.size((56 * k).dp, (56 / k).dp)
+                .background(if (on) white else androidx.compose.ui.graphics.Color(0xFF3D3D3D), androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+                .clickable { set(r) }, contentAlignment = Alignment.Center) {
+                Text(name, color = if (on) androidx.compose.ui.graphics.Color.Black else white, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
         }
     }
 }
