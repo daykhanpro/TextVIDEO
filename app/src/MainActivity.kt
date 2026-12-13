@@ -65,7 +65,7 @@ class Media(val uri: Uri, val ratio: Float, val duration: Long, val photos: List
 
 data class Options(
     val ratio: Float = 0f, val res: Int = 720, val from: Long = 0, val to: Long = 0,
-    val music: Uri? = null, val musicName: String = "", val musicLen: Long = 0, val musicStart: Long = 0,
+    val tracks: List<Track> = emptyList(),
     val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Int> = emptyList(),
 )
 
@@ -126,7 +126,10 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             val app = applicationContext
             val started = System.currentTimeMillis()
-            kotlin.concurrent.thread { cleanFonts(app, started) }
+            kotlin.concurrent.thread {
+                cleanFonts(app, started)
+                app.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("merge_") }.forEach { it.delete() }
+            }
         }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -157,6 +160,25 @@ fun loadPhotos(ctx: Context, uris: List<Uri>): Media {
         }
     }
     return Media(Uri.EMPTY, list[0].width.toFloat() / list[0].height, list.size * 3000L, list)
+}
+
+// iki wideony biri-biriniň yzyna goşýar (täzeden kodlanýar); netijesi cache-de saklanýar
+fun mergeVideos(ctx: Context, first: MediaItem, second: MediaItem, ratio: Float, res: Int, out: File, done: (String?) -> Unit): Transformer {
+    val w = (if (ratio >= 1f) (res * ratio).toInt() else res) / 2 * 2
+    val h = (if (ratio >= 1f) res else (res / ratio).toInt()) / 2 * 2
+    fun item(mi: MediaItem): EditedMediaItem {
+        val fit: Effect = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
+        return EditedMediaItem.Builder(mi).setEffects(Effects(emptyList(), listOf(fit))).build()
+    }
+    val sequence = EditedMediaItemSequence.Builder(item(first), item(second)).build()
+    val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
+        .addListener(object : Transformer.Listener {
+            override fun onCompleted(composition: Composition, result: ExportResult) = done(null)
+            override fun onError(composition: Composition, result: ExportResult, e: ExportException) =
+                done("${e.errorCodeName}: ${e.cause?.message ?: e.message}")
+        }).build()
+    t.start(Composition.Builder(listOf(sequence)).build(), out.absolutePath)
+    return t
 }
 
 class Blocks {
@@ -232,6 +254,10 @@ fun App() {
         sync = null
     }
 
+    // saýlaýjydan (aýdym, foto) gaýdyp gelende oýnalyş dowam etsin
+    val pickerOpen = remember { booleanArrayOf(false) }
+    val wasPlaying = remember { booleanArrayOf(false) }
+    var loading by remember { mutableStateOf<String?>(null) } // wideo ýa-da taslama açylýarka görkezilýär
     var picked by remember { mutableIntStateOf(0) } // saýlanan foto
     var atEnd by remember { mutableStateOf(false) } // täze surat soňuna goşulsynmy
 
@@ -274,12 +300,14 @@ fun App() {
 
     fun open(load: () -> Media) {
         scope.launch {
+            loading = "Açylýar..."
             runCatching { withContext(Dispatchers.IO) { load() } }
                 .onSuccess {
                     o = o.copy(from = 0, to = it.duration, secs = List(it.photos?.size ?: 0) { 3 })
                     blocks.reset(style.copy(text = "", start = 0, end = it.duration, marks = null)); history.clear(); future.clear(); sync = null; playing = true; time = 0; vm.newId(); media = it
                 }
                 .onFailure { Exporter.message = "Faýl açylmady: ${it.message}" }
+            loading = null
         }
     }
     val video = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) open { loadVideo(ctx, uri) } }
@@ -316,10 +344,85 @@ fun App() {
             }
         }
     }
+    // wideony çalyşýar: tekstler, aýdym we sazlamalar galýar, tekstleriň wagty täze uzynlyga laýyklanýar
+    fun swapVideo(next: Media) {
+        val old = o.to - o.from
+        val len = next.duration
+        blocks.list = blocks.list.map { b ->
+            val start = if (b.start == 0L && b.marks == null) 0L else b.start.coerceIn(0L, maxOf(0L, len - 500))
+            val end = if (b.end >= old) len else b.end.coerceIn(minOf(len, start + 500), len)
+            b.copy(start = start, end = end, marks = b.marks?.takeIf { a -> a.all { it < len } })
+        }
+        o = o.copy(from = 0, to = len)
+        sync = null; time = 0; playing = true
+        media = next
+    }
+    val replace = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            loading = "Açylýar..."
+            runCatching { withContext(Dispatchers.IO) { loadVideo(ctx, uri) } }
+                .onSuccess { swapVideo(it) }
+                .onFailure { Exporter.message = "Wideo açylmady: ${it.message}" }
+            loading = null
+        }
+    }
+
+    // ikinji wideo: häzirki (kesilen) bölegi bilen birleşdirilýär
+    var merging by remember { mutableStateOf(false) }
+    var mergePct by remember { mutableIntStateOf(0) }
+    val merger = remember { arrayOfNulls<Transformer>(1) }
+    var addAtEnd by remember { mutableStateOf(true) }
+    fun addVideo(uri: Uri) {
+        val cur = media ?: return
+        if (cur.photos != null || merging) return
+        val atEnd = addAtEnd
+        val opts = o
+        scope.launch {
+            val extra = runCatching { withContext(Dispatchers.IO) { loadVideo(ctx, uri) } }.getOrElse {
+                Exporter.message = "Wideo açylmady: ${it.message}"; return@launch
+            }
+            val out = File(ctx.cacheDir, "merge_${System.currentTimeMillis()}.mp4")
+            val mine = clip(cur, opts)
+            val added = MediaItem.fromUri(uri)
+            fun finish(error: String?) {
+                merging = false; merger[0] = null
+                if (error != null) { out.delete(); Exporter.message = "Wideolar birleşmedi.\n\n$error"; return }
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { loadVideo(ctx, Uri.fromFile(out)) } }
+                        .onSuccess { merged ->
+                            val first = opts.to - opts.from
+                            val ms = extra.duration
+                            val total = merged.duration
+                            // tekstler öz kadrlary bilen galýar; başdan başlaýanlar başdan galýar
+                            blocks.list = blocks.list.map { b ->
+                                if (atEnd) { if (b.end >= first) b.copy(end = total) else b }
+                                else if (b.start == 0L && b.marks == null) b.copy(end = (b.end + ms).coerceAtMost(total))
+                                else b.copy(start = b.start + ms, end = (b.end + ms).coerceAtMost(total), marks = b.marks?.map { it + ms })
+                            }
+                            o = o.copy(from = 0, to = total)
+                            sync = null; time = 0; playing = true
+                            media = merged
+                        }
+                        .onFailure { out.delete(); Exporter.message = "Wideo açylmady: ${it.message}" }
+                }
+            }
+            merging = true; mergePct = 0
+            try {
+                merger[0] = if (atEnd) mergeVideos(ctx, mine, added, cur.ratio, maxOf(opts.res, 720), out, ::finish)
+                else mergeVideos(ctx, added, mine, cur.ratio, maxOf(opts.res, 720), out, ::finish)
+            } catch (e: Exception) { finish(e.message ?: "Başlamady"); return@launch }
+            val h = ProgressHolder()
+            while (merging) {
+                if (merger[0]?.getProgress(h) == Transformer.PROGRESS_STATE_AVAILABLE) mergePct = h.progress
+                delay(300)
+            }
+        }
+    }
+    val addVid = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) addVideo(uri) }
     val music = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { withContext(Dispatchers.IO) { songInfo(ctx, uri) } }
-                .onSuccess { o = o.copy(music = uri, musicName = it.name, musicLen = it.length, musicStart = 0) }
+                .onSuccess { o = o.copy(tracks = o.tracks + Track(uri, it.name, it.length)) }
                 .onFailure { Exporter.message = "Aýdym açylmady: ${it.message}" }
         }
     }
@@ -347,7 +450,7 @@ fun App() {
         atEnd = end
         val n = media?.photos?.size ?: return
         if (n >= 10) Toast.makeText(ctx, "Iň köp 10 surat bolýar", Toast.LENGTH_SHORT).show()
-        else addPhotos.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+        else { pickerOpen[0] = true; addPhotos.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
     }
 
     // goňşy suratlaryň ýerini çalyşýar; bir suratyň içindäki tekst onuň bilen göçýär
@@ -384,9 +487,17 @@ fun App() {
     }
     LaunchedEffect(player, o.videoVol) { player?.volume = o.videoVol }
     val photoMode = m?.photos != null
-    val song = remember(o.music, o.musicStart, photoMode) {
-        o.music?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.Builder().setUri(it).setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(o.musicStart).build()).build()); repeatMode = Player.REPEAT_MODE_ONE
+    // aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar; uzynlygy belli bolmadyklar goşulmaýar
+    val playlist = remember(o.tracks) { o.tracks.filter { it.span > 100 }.ifEmpty { o.tracks } }
+    val spans = remember(playlist) { playlist.map { it.span } }
+    val song = remember(playlist, photoMode) {
+        playlist.takeIf { it.isNotEmpty() }?.let { list -> ExoPlayer.Builder(ctx).build().apply {
+            setMediaItems(list.map { t ->
+                val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start)
+                if (t.span > 100 && t.stop < t.len) clip.setEndPositionMs(t.stop)
+                MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clip.build()).build()
+            })
+            repeatMode = Player.REPEAT_MODE_ALL
             // wideoda focus-y wideo pleýeri dolandyrýar; ikisi bir wagtda sorasa, biri-birini saklaýar
             if (photoMode) {
                 setAudioAttributes(mediaAudio, true)
@@ -400,11 +511,47 @@ fun App() {
     }
     DisposableEffect(song) { onDispose { song?.release() } }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // kesmek slaýderi süýşürilende: doly wideo açylýar we tutawajyň ýerindäki kadr görkezilýär
+    var previewing by remember(m) { mutableStateOf(false) }
+    fun previewCut(t: Long?) {
+        val p = player ?: return
+        val cur = m ?: return
+        if (t != null) {
+            if (!previewing) {
+                previewing = true
+                p.setMediaItem(MediaItem.fromUri(cur.uri))
+                p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                p.prepare()
+            }
+            p.pause()
+            p.seekTo(t)
+            time = t
+        } else if (previewing) {
+            previewing = false
+            p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+            p.setMediaItem(clip(cur, o))
+            p.prepare()
+            p.seekTo(0)
+            time = 0
+            p.play()
+        }
+    }
+    fun replaceVideo() { player?.pause(); replace.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
+    fun appendVideo(end: Boolean) { addAtEnd = end; player?.pause(); addVid.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
     // programma arka plana geçende wideo we aýdym saklanýar
     DisposableEffect(player, song) {
         val lifecycle = (ctx as ComponentActivity).lifecycle
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && pickerOpen[0]) {
+                pickerOpen[0] = false
+                if (wasPlaying[0] && m != null) {
+                    wasPlaying[0] = false
+                    if (player != null) player.play()
+                    else { begin = System.currentTimeMillis() - time; playing = true }
+                }
+            }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                wasPlaying[0] = pickerOpen[0] && (player?.isPlaying ?: playing)
                 player?.pause()
                 song?.pause()
                 playing = false
@@ -423,8 +570,13 @@ fun App() {
                 it.volume = o.musicVol * fadeGain(time, duration, o)
                 val on = player?.isPlaying ?: (m != null && playing)
                 if (it.playWhenReady != on) it.playWhenReady = on
-                val d = it.duration
-                if (d > 0 && kotlin.math.abs(it.currentPosition - time % d) > 300) it.seekTo(time % d)
+                val all = spans.sum()
+                if (all > 100 && spans.all { s -> s > 100 }) {
+                    var r = time % all
+                    var idx = 0
+                    while (idx < spans.lastIndex && r >= spans[idx]) { r -= spans[idx]; idx++ }
+                    if (it.currentMediaItemIndex != idx || kotlin.math.abs(it.currentPosition - r) > 300) it.seekTo(idx, r)
+                }
             }
         }
     }
@@ -554,12 +706,14 @@ fun App() {
     fun loadSaved(key: String) {
         tab = null
         scope.launch {
+            loading = "Taslama açylýar..."
             runCatching { withContext(Dispatchers.IO) { loadProject(ctx, key) } }
                 .onSuccess {
                     vm.use(key); o = it.options; blocks.index = 0; blocks.list = it.blocks; blocks.selected = false
                     history.clear(); future.clear(); sync = null; playing = true; time = 0; media = it.media
                 }
                 .onFailure { Exporter.message = "Taslama açylmady: ${it.message}" }
+            loading = null
         }
     }
     fun close() {
@@ -659,8 +813,8 @@ fun App() {
                             }
                         }
                     }
-                } else if (current == Tab.TEXT) TextEditor(blocks, page, { page = it }, { font.launch(arrayOf("*/*")) },
-                    ::cancelText, { tab = null }, ::startSync)
+                } else if (current == Tab.TEXT) TextEditor(blocks, page, { page = it }, { pickerOpen[0] = true; font.launch(arrayOf("*/*")) },
+                    ::cancelText, { tab = null }, ::startSync, duration)
                 else Surface(tonalElevation = 3.dp) {
                     Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -678,10 +832,10 @@ fun App() {
                         remove = { removePhoto(it) }, setTrans = { o = o.copy(trans = it) },
                         move = { from, to -> movePhoto(from, to) }, append = { addPhoto(true) },
                     )
-                    else if (m != null) CutPanel(o, m.duration) { a, b -> trim(a, b) }
+                    else if (m != null) CutPanel(o, m.duration, { replaceVideo() }, { appendVideo(false) }, { appendVideo(true) }, ::previewCut) { a, b -> trim(a, b) }
                 }
                 Tab.SOUND -> {
-                    AudioPanel(o, duration, m.photos == null, { music.launch(arrayOf("audio/*")) }, { o = it })
+                    AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
                 }
                 Tab.SIZE -> {
                     SizePanel(o.ratio) { o = o.copy(ratio = it) }
@@ -703,8 +857,40 @@ fun App() {
         }
     }
 
+    loading?.let { text ->
+        AlertDialog(onDismissRequest = {},
+            text = { Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(36.dp)); Spacer(Modifier.width(16.dp)); Text(text) } },
+            confirmButton = {})
+    }
+    if (merging) AlertDialog(onDismissRequest = {},
+        title = { Text("Wideolar birleşdirilýär") },
+        text = { Column { LinearProgressIndicator({ mergePct / 100f }, Modifier.fillMaxWidth()); Text("$mergePct%") } },
+        confirmButton = { TextButton({ merger[0]?.cancel(); merging = false; merger[0] = null }) { Text("Ýatyr") } })
+
     Exporter.message?.let {
-        AlertDialog(onDismissRequest = { Exporter.message = null }, text = { Text(it) },
-            confirmButton = { TextButton({ Exporter.message = null }) { Text("Bolýar") } })
+        fun close() { Exporter.message = null; Exporter.savedUri = null }
+        val saved = Exporter.savedUri
+        // saklanan wideony başga programmada paýlaşmak ýa-da açmak
+        fun send(intent: android.content.Intent) {
+            runCatching { ctx.startActivity(intent) }
+                .onFailure { Toast.makeText(ctx, "Programma tapylmady", Toast.LENGTH_SHORT).show() }
+        }
+        AlertDialog(onDismissRequest = ::close, text = { Text(it) },
+            confirmButton = {
+                Row {
+                    if (saved != null) {
+                        TextButton({
+                            send(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                .setDataAndType(saved, "video/mp4").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                        }) { Text("Aç") }
+                        TextButton({
+                            send(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("video/mp4").putExtra(android.content.Intent.EXTRA_STREAM, saved)
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                        }) { Text("Paýlaş") }
+                    }
+                    TextButton(::close) { Text("Bolýar") }
+                }
+            })
     }
 }
