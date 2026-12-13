@@ -186,8 +186,11 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     musicSequence(o, duration)?.let { sequences += it }
     o.voice?.let { v ->
         val item = MediaItem.Builder().setUri(v.uri).setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder().setEndPositionMs(minOf(v.len, duration)).build()).build()
-        sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(item).setRemoveVideo(true).build()).build()
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(v.start)
+                .setEndPositionMs(v.start + minOf(v.span, duration)).build()).build()
+        val total = minOf(v.span, duration)
+        sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(item).setRemoveVideo(true)
+            .setEffects(Effects(listOf(Gain(0) { x -> voiceGain(x, total, o) }), emptyList())).build()).build()
     }
     val encoder = androidx.media3.transformer.DefaultEncoderFactory.Builder(ctx)
         .setRequestedVideoEncoderSettings(
