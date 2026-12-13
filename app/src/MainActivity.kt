@@ -72,6 +72,7 @@ data class Options(
     val musicVol: Float = 1f, val videoVol: Float = 1f, val fadeIn: Boolean = false, val fadeOut: Boolean = false, val trans: Trans = Trans.FADE, val secs: List<Float> = emptyList(),
     val transSec: Float = 0.6f, val looks: List<Look> = emptyList(),
     val edgeIn: Boolean = false, val edgeOut: Boolean = false, // wideonyn basynda/ahyrynda gara fade
+    val voice: Track? = null, // mikrofondan ýazylan ses
     val joins: List<Long> = emptyList(), // goşulan wideolaryň birleşen ýerleri (faýl wagty, ms)
 )
 
@@ -260,6 +261,8 @@ fun App() {
     var begin by remember { mutableLongStateOf(0) }
     var tab by remember { mutableStateOf<Tab?>(null) }
     var full by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    val voiceRec = remember { VoiceRecorder() }
     var time by vm::time
     var o by vm::options
     val progress = Exporter.progress
@@ -634,7 +637,7 @@ fun App() {
     LaunchedEffect(player, o.from, o.to) {
         if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time) }
     }
-    LaunchedEffect(player, o.videoVol) { player?.volume = o.videoVol }
+    LaunchedEffect(player, o.videoVol, recording) { player?.volume = if (recording) 0f else o.videoVol }
     val photoMode = m?.photos != null
     // aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar; uzynlygy belli bolmadyklar goşulmaýar
     val playlist = remember(o.tracks) { o.tracks.filter { it.span > 100 }.ifEmpty { o.tracks } }
@@ -750,7 +753,7 @@ fun App() {
             begin = now
             isOn = player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } ?: playing
             song?.let {
-                it.volume = o.musicVol * fadeGain(time, duration, o)
+                it.volume = if (recording) 0f else o.musicVol * fadeGain(time, duration, o)
                 val on = player?.isPlaying ?: (m != null && playing)
                 if (it.playWhenReady != on) it.playWhenReady = on
                 val all = spans.sum()
@@ -944,7 +947,9 @@ fun App() {
                 if (!editing && !full) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BackButton(progress == null, ::close)
                     Spacer(Modifier.weight(1f))
-                    ExportButton(progress == null && sync == null) { tab = Tab.SAVE }
+                    TextButton({ tab = Tab.SAVE }, enabled = progress == null && sync == null) {
+                        Text("Eksport", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleMedium)
+                    }
                 }
                 progress?.let {
                     Text("Taýýarlanýar: $it%")
@@ -994,30 +999,34 @@ fun App() {
                         }
                 }
                 }
-                if (!editing) {
+                if (!editing && (full || tab != Tab.SIZE)) {
                     val end = maxOf(1L, duration - 1)
                     // wagt çyzygy gizlenende kiçi slaýder
-                    if (full || (tab != null && !(tab == Tab.CUT && m.photos != null)))
+                    if (full || (tab != null && tab != Tab.SOUND && !(tab == Tab.CUT && m.photos != null)))
                         androidx.compose.material3.Slider(
                             value = time.coerceIn(0L, end).toFloat(),
                             onValueChange = { pause(); seek(it.toLong()) },
                             valueRange = 0f..end.toFloat(),
                             enabled = sync == null && progress == null,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(32.dp))
-                    Text("${clock(time)} / ${clock(duration)}")
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         val free = sync == null && progress == null
                         fun jump(t: Long) { seek(t.coerceIn(0L, end)) }
-                        if (!full) CircleIcon(Ic.UNDO, "Yza al", size = 34.dp, enabled = history.isNotEmpty() && free, onClick = ::undo)
-                        if (!full) CircleIcon(Ic.REDO, "Gaýtala", size = 34.dp, enabled = future.isNotEmpty() && free, onClick = ::redo)
-                        CircleIcon(Ic.TO_START, "Başyna", size = 34.dp, enabled = free, onClick = { jump(0) })
-                        CircleIcon(Ic.BACK5, "5 sekunt yza", size = 34.dp, enabled = free, onClick = { jump(time - 5000) })
-                        CircleIcon(if (isOn) Ic.PAUSE else Ic.PLAY, if (isOn) "Pauza" else "Oýnat", Color(0xFF7C5CFF), 44.dp, onClick = ::toggle)
-                        CircleIcon(Ic.FWD5, "5 sekunt öňe", size = 34.dp, enabled = free, onClick = { jump(time + 5000) })
-                        CircleIcon(if (full) Ic.EXIT_FULL else Ic.FULL, if (full) "Kiçelt" else "Doly ekran", size = 34.dp,
-                            onClick = { tab = null; full = !full })
+                        Row(Modifier.weight(1f)) {
+                            if (!full) CircleIcon(Ic.UNDO, "Yza al", androidx.compose.ui.graphics.Color.Transparent, 44.dp, enabled = history.isNotEmpty() && free, onClick = ::undo)
+                            if (!full) CircleIcon(Ic.REDO, "Gaýtala", androidx.compose.ui.graphics.Color.Transparent, 44.dp, enabled = future.isNotEmpty() && free, onClick = ::redo)
+                        }
+                        // 5 s geçiriji düwmeler diňe doly ekranda
+                        if (full) CircleIcon(Ic.BACK5, "5 sekunt yza", androidx.compose.ui.graphics.Color.Transparent, 44.dp, enabled = free, onClick = { jump(time - 5000) })
+                        CircleIcon(if (isOn) Ic.PAUSE else Ic.PLAY, if (isOn) "Pauza" else "Oýnat", androidx.compose.ui.graphics.Color.Transparent, 56.dp, onClick = ::toggle)
+                        if (full) CircleIcon(Ic.FWD5, "5 sekunt öňe", androidx.compose.ui.graphics.Color.Transparent, 44.dp, enabled = free, onClick = { jump(time + 5000) })
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+                            if (tab == Tab.SOUND) CircleIcon(Ic.CHECK, "Taýýar", androidx.compose.ui.graphics.Color.Transparent, 44.dp, onClick = { tab = null })
+                            else CircleIcon(if (full) Ic.EXIT_FULL else Ic.FULL, if (full) "Kiçelt" else "Doly ekran", androidx.compose.ui.graphics.Color.Transparent, 44.dp,
+                                onClick = { tab = null; full = !full })
+                        }
                     }
+                    if (full) Text("${clock(time)} / ${clock(duration)}")
                 }
                 val marks = sync
                 if (marks != null) {
@@ -1036,45 +1045,79 @@ fun App() {
                 }
                 val current = tab
                 val photoPanel = current == Tab.CUT && m.photos != null
-                if (!full && (current == null || photoPanel)) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
+                VoiceSync(o.voice, { isOn && !recording }, { time })
+                fun stopRecording() {
+                    if (!recording) return
+                    recording = false
+                    pause()
+                    voiceRec.stop()?.let { o = o.copy(voice = it) }
+                }
+                val strip: @Composable () -> Unit = {
+                if (!full && (current == null || photoPanel || current == Tab.SOUND)) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
                         if (m.photos != null) ({ addPhoto(0) }) else null, o.secs, ::pickOne, ::setSeconds, playing = isOn) { from, to ->
                             var i = from
                             while (i != to) { val j = if (to > i) i + 1 else i - 1; movePhoto(i, j); i = j }
                         }
+                if (!full && (current == null || photoPanel || current == Tab.SOUND))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(clock(time), style = MaterialTheme.typography.labelMedium)
+                        Text(clock(duration), style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.Gray)
+                    }
+                }
+                if (current != null && current != Tab.SOUND) strip()
                 if (current == null) {
-                    if (sync == null && !full) Surface(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 3.dp, shadowElevation = 10.dp) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
-                            Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
-                                val timer = t == Tab.CUT && m.photos != null
-                                val color = androidx.compose.ui.graphics.Color(t.color)
-                                Column(Modifier.weight(1f)
-                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                                    .clickable(enabled = progress == null) {
-                                        if (t == Tab.TEXT) addText()
-                                        else if (timer) pickOne(photoAt(o.secs, time))
-                                        else tab = t
-                                    }.padding(vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally) {
-                                    LineIcon(if (timer) Ic.TIMER else t.icon,
-                                        if (progress == null) color else androidx.compose.ui.graphics.Color.Gray, 24.dp)
-                                    Text(if (timer) "Wagt" else t.title, Modifier.padding(top = 4.dp),
-                                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
+                    if (sync == null && !full) Row(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF272727))
+                        .horizontalScroll(rememberScrollState())) {
+                        Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
+                            val timer = t == Tab.CUT && m.photos != null
+                            Column(Modifier.width(78.dp).clickable(enabled = progress == null) {
+                                    if (t == Tab.TEXT) addText()
+                                    else if (timer) pickOne(photoAt(o.secs, time))
+                                    else tab = t
+                                }.padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                LineIcon(if (timer) Ic.TIMER else t.icon,
+                                    if (progress == null) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Gray, 26.dp)
+                                Text((if (timer) "Wagt" else t.title).uppercase(), Modifier.padding(top = 8.dp),
+                                    color = androidx.compose.ui.graphics.Color.Gray, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                         }
                     }
+                    strip()
                 } else if (current == Tab.TEXT) TextEditor(blocks, page, { page = it }, { pickerOpen[0] = true; font.launch(arrayOf("*/*")) },
                     ::cancelText, { tab = null }, ::startSync, duration)
+                else if (current == Tab.SOUND) Column(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF272727))) {
+                    // wideo gutaranda ýazgy özi saklanýar
+                    LaunchedEffect(recording, isOn) {
+                        if (recording) { if (isOn) voiceRec.started = true else if (voiceRec.started) stopRecording() }
+                    }
+                    DisposableEffect(Unit) { onDispose { stopRecording() } }
+                    SoundButtons(recording, o.tracks.size < 5, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }) {
+                        if (recording) stopRecording()
+                        else {
+                            pause(); seek(0)
+                            if (voiceRec.start(ctx)) { recording = true; toggle() }
+                            else Exporter.message = "Ses ýazyp bolmady"
+                        }
+                    }
+                    strip()
+                    Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                        if (o.voice != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Ses ýazgy: ${clock(o.voice!!.len)}", Modifier.weight(1f))
+                            TextButton({ o = o.copy(voice = null) }) { Text("Poz") }
+                        }
+                        AudioPanel(o, duration, m.photos == null, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }, { o = it })
+                    }
+                }
                 else Surface(tonalElevation = 3.dp) {
                     Column(Modifier.fillMaxWidth().heightIn(max = if (photoPanel) 300.dp else 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (current == Tab.CUT && m.photos != null) "Wagt" else current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            CircleIcon(Ic.CHECK, "Taýýar", Color(0xFF3F9B6B), 40.dp, onClick = { tab = null })
+                            val center = current == Tab.SIZE // sözbaşy ortada
+                            if (center) Spacer(Modifier.width(40.dp))
+                            Text(if (current == Tab.CUT && m.photos != null) "Wagt" else current.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                textAlign = if (center) androidx.compose.ui.text.style.TextAlign.Center else null)
+                            CircleIcon(Ic.CHECK, "Taýýar", if (center) androidx.compose.ui.graphics.Color.Transparent else Color(0xFF3F9B6B), 40.dp, onClick = { tab = null })
                         }
                         val s = style
                         when (current) {
@@ -1102,7 +1145,7 @@ fun App() {
                     val tall = list?.count { it.height > it.width } ?: 0
                     val minor = minOf(tall, (list?.size ?: 0) - tall)
                     val hint = if (minor > 0) "Suratlary\u0148 ugry gary\u015Fyk: $minor" + " surat be\u00FDleki ugurda we zolakly g\u00F6r\u00FCn\u00FD\u00E4r. \u00ABSurat\u00BB b\u00F6l\u00FCminde \u00ABBula\u015Fyk fon\u00BB \u00FDa-da \u00ABEkrany doldur\u00BB sa\u00FDlap bilersi\u0148iz." else null
-                    SizePanel(o.ratio, hint) { o = o.copy(ratio = it) }
+                    SizePanel(o.ratio, hint, time, duration, { pause(); seek(it) }, { tab = null; full = true }) { o = o.copy(ratio = it) }
                 }
                 Tab.SAVE -> {
                     SavePanel(o.res, estimateMb(m, o, duration), { o = o.copy(res = it) }, { EdgeFadeRow(o) { n -> o = n } }) {
