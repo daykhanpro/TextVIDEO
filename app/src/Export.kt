@@ -59,6 +59,7 @@ object Exporter {
     var message by mutableStateOf<String?>(null)
     private var transformer: Transformer? = null
     private var app: Context? = null
+    var saving: Job? = null // galereýa göçürmek, muny hem ýatyryp bolýar
     private val scope = MainScope()
 
     fun start(ctx: Context, m: Media, blocks: List<Style>, o: Options, duration: Long) {
@@ -84,12 +85,14 @@ object Exporter {
     fun cancel(reason: String = "Eksport ýatyryldy") {
         if (progress == null) return
         transformer?.cancel()
+        saving?.cancel()
         finish(reason)
     }
 
     private fun finish(text: String) {
         progress = null
         transformer = null
+        saving = null
         message = text
         app?.let { it.stopService(Intent(it, ExportService::class.java)) }
     }
@@ -132,7 +135,9 @@ private class SceneOverlay(val blocks: List<Style>, val photos: List<Bitmap>?, v
 }
 
 private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Options, done: (String?) -> Unit): Transformer {
-    val out = File(ctx.cacheDir, "out.mp4").apply { delete() }
+    // her eksporta aýratyn faýl: ýatyrylan eksport täzesine degmeýär
+    ctx.cacheDir.listFiles()?.filter { it.name.startsWith("out") && it.extension == "mp4" }?.forEach { it.delete() }
+    val out = File(ctx.cacheDir, "out_${System.currentTimeMillis()}.mp4")
     val (w, h) = outSize(m, o)
     val overlay: Effect = OverlayEffect(ImmutableList.of<TextureOverlay>(SceneOverlay(s, m.photos, o)))
     val edited = if (m.photos != null) {
@@ -153,8 +158,9 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     val t = Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264)
         .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, result: ExportResult) {
-                CoroutineScope(Dispatchers.Main).launch {
-                    val r = withContext(Dispatchers.IO) { runCatching { save(ctx, out) } }
+                Exporter.saving = CoroutineScope(Dispatchers.Main).launch {
+                    val r = runCatching { withContext(Dispatchers.IO) { save(ctx, out) { ensureActive() } } }
+                    ensureActive() // ýatyrylan bolsa, habar çykarylmaýar
                     done(r.exceptionOrNull()?.let { "Galereýa saklap bolmady: ${it.message}" })
                 }
             }
@@ -173,13 +179,32 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
     return t
 }
 
-private fun save(ctx: Context, file: File) {
+private fun save(ctx: Context, file: File, check: () -> Unit) {
     val values = ContentValues().apply {
         put(MediaStore.Video.Media.DISPLAY_NAME, "text_${System.currentTimeMillis()}.mp4")
         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
         put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/TextWideo")
+        put(MediaStore.Video.Media.IS_PENDING, 1) // doly ýazylýança galereýada görünmeýär
     }
     val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-    ctx.contentResolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
+    try {
+        ctx.contentResolver.openOutputStream(uri)!!.use { o ->
+            file.inputStream().use { i ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    check()
+                    val n = i.read(buffer)
+                    if (n < 0) break
+                    o.write(buffer, 0, n)
+                }
+            }
+        }
+        check()
+        val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+        kotlin.check(ctx.contentResolver.update(uri, ready, null, null) > 0)
+    } catch (e: Throwable) {
+        ctx.contentResolver.delete(uri, null, null) // ýarym faýl galmaýar
+        throw e
+    }
     file.delete()
 }
