@@ -9,9 +9,20 @@ import java.io.File
 
 class Project(val media: Media, val blocks: List<Style>, val options: Options)
 
+// her suratyn (bitmap) diskdaky faylynyn ady: tanalan surat gaytadan yazylmayar we gysylmayar
+object PhotoFiles {
+    val names: MutableMap<Bitmap, String> = java.util.Collections.synchronizedMap(java.util.WeakHashMap())
+}
+
 private fun root(ctx: Context) = File(ctx.filesDir, "projects").apply { mkdirs() }
 
-class ProjectInfo(val id: String, val name: String?, val date: String, val thumb: File?)
+class ProjectInfo(val id: String, val name: String?, val date: String, val thumb: File?, val size: Long = 0)
+
+fun sizeText(b: Long) = when {
+    b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
+    b >= 1L shl 20 -> "%d MB".format(b shr 20)
+    else -> "%d KB".format(b shr 10)
+}
 
 fun listProjects(ctx: Context): List<ProjectInfo> =
     root(ctx).listFiles().orEmpty().filter { File(it, "project.json").exists() }.sortedByDescending { it.name }
@@ -21,6 +32,7 @@ fun listProjects(ctx: Context): List<ProjectInfo> =
                 runCatching { File(dir, "name.txt").readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() },
                 java.text.SimpleDateFormat("dd.MM.yyyy HH:mm").format(java.util.Date(dir.name.toLong())),
                 dir.listFiles().orEmpty().firstOrNull { it.name.startsWith("thumb_") && it.extension == "jpg" },
+                dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() },
             )
         }
 
@@ -46,7 +58,20 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     fun copy(uri: Uri, name: String) {
         if (File(dir, name).exists()) return
         val tmp = File(dir, "$name.tmp")
-        ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+        // ilki tiz usul (kernel gocurme); bolmasa, uly buferli adaty gocurme
+        val fast = runCatching {
+            ctx.contentResolver.openFileDescriptor(uri, "r")!!.use { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).channel.use { src ->
+                    java.io.FileOutputStream(tmp).channel.use { dst ->
+                        val size = src.size()
+                        var pos = 0L
+                        while (pos < size) pos += src.transferTo(pos, size - pos, dst)
+                        size > 0 && tmp.length() == size
+                    }
+                }
+            }
+        }.getOrDefault(false)
+        if (!fast) ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it, 1 shl 20) } }
         check(tmp.renameTo(File(dir, name)))
     }
     // wideo çalşylsa, köne faýl galýar (undo üçin); atlary uri-den alynýar
@@ -56,9 +81,14 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         copy(m.uri, name)
         name
     }
-    if (video == null) m.photos!!.forEachIndexed { i, b ->
-        val f = File(dir, "p$i.jpg")
-        if (rewritePhotos || !f.exists()) writeSafe(f) { check(b.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+    // taze surat bir gezek ayry ada yazylyar; tanalan surat (yer calsyrylsa-da) gaytadan gysylmaz
+    val photoFiles: List<String> = if (video != null) emptyList() else m.photos!!.map { b ->
+        PhotoFiles.names[b]?.takeIf { File(dir, it).exists() } ?: run {
+            val name = "p_${System.nanoTime().toString(36)}.jpg"
+            writeSafe(File(dir, name)) { check(b.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+            PhotoFiles.names[b] = name
+            name
+        }
     }
     // taslamalar sanawy üçin kiçi surat: wideonyň ilkinji kadry ýa-da ilkinji foto
     runCatching {
@@ -95,24 +125,25 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
             .put("neon", s.neon).put("angle", s.angle.toDouble()).put("shadow", s.shadow).put("back", s.back).put("align", s.align).put("spacing", s.spacing.toDouble()).put("keep", s.keep).putOpt("font", s.font)
             .putOpt("marks", s.marks?.let { JSONArray(it) }))
     }
-    val json = JSONObject().put("photos", m.photos?.size ?: 0).putOpt("video", video).put("blocks", list)
+    val json = JSONObject().put("photos", m.photos?.size ?: 0).put("files", JSONArray(photoFiles)).putOpt("video", video).put("blocks", list)
         .put("mediaRatio", m.ratio.toDouble()).put("ratio", o.ratio.toDouble()).put("res", o.res).put("from", o.from).put("to", o.to)
-        .put("tracks", tracks).put("transSec", o.transSec.toDouble())
+        .put("tracks", tracks).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
         .put("looks", JSONArray().also { a ->
             o.looks.forEach { l ->
                 a.put(JSONObject().put("zoom", l.zoom.toDouble()).put("x", l.x.toDouble()).put("y", l.y.toDouble())
                     .put("turn", l.turn).put("angle", l.angle.toDouble()).put("back", l.back.name)
-                    .putOpt("trans", l.trans?.name).putOpt("transSec", l.transSec?.toDouble()))
+                    .putOpt("trans", l.trans?.name).putOpt("transSec", l.transSec?.toDouble())
+                    .put("motion", l.motion.name).put("motionPower", l.motionPower.toDouble())
+                    .put("tone", l.tone.name).put("bright", l.bright.toDouble())
+                    .put("contrast", l.contrast.toDouble()).put("sat", l.sat.toDouble()))
             }
         })
         .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs.map { it.toDouble() }))
     writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
     // artyk galan suratlar pozulýar (json ýazylandan soň)
-    dir.listFiles().orEmpty().forEach { f ->
-        val oldPhoto = Regex("p(\\d+)\\.jpg").matchEntire(f.name)
-            ?.let { it.groupValues[1].toInt() >= (m.photos?.size ?: 0) } == true
-        if (oldPhoto) f.delete()
-    }
+    val keepPhotos = photoFiles.toSet()
+    val photoName = Regex("p(\\d+|_[0-9a-z]+)\\.jpg")
+    dir.listFiles().orEmpty().forEach { f -> if (photoName.matches(f.name) && f.name !in keepPhotos) f.delete() }
 }
 
 // hiç bir taslamada ulanylmaýan şriftler; bir taslama okalmasa, hiç zat pozulmaýar
@@ -133,6 +164,8 @@ fun loadProject(ctx: Context, id: String): Project {
     val dir = File(root(ctx), id)
     val j = JSONObject(File(dir, "project.json").readText())
     val count = j.getInt("photos")
+    // taze taslamalarda suratlaryn atlary "files" icinde; koneleride p0.jpg, p1.jpg ...
+    val files = j.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: List(count) { "p$it.jpg" }
     // çalşylan aýdymlar taslama açylanda pozulýar: açyk taslamada undo olary yzyna getirip biler
     val keep = mutableSetOf(j.optString("music"))
     j.optJSONArray("tracks")?.let { a -> for (n in 0 until a.length()) keep += a.getJSONObject(n).getString("file") }
@@ -141,7 +174,8 @@ fun loadProject(ctx: Context, id: String): Project {
     val videoName = j.optString("video", "video")
     dir.listFiles().orEmpty().filter { it.name.startsWith("video") && it.name != videoName }.forEach { it.delete() }
     val media = if (count == 0) loadVideo(ctx, Uri.fromFile(File(dir, videoName)))
-    else loadPhotos(ctx, List(count) { Uri.fromFile(File(dir, "p$it.jpg")) }).let {
+    else loadPhotos(ctx, files.map { Uri.fromFile(File(dir, it)) }).let {
+        it.photos!!.forEachIndexed { n, b -> PhotoFiles.names[b] = files[n] }
         // suratlaryň ýeri üýtgese-de, taslamanyň ekran ölçegi şol bir galýar
         Media(it.uri, j.optDouble("mediaRatio", it.ratio.toDouble()).toFloat(), it.duration, it.photos)
     }
@@ -165,11 +199,17 @@ fun loadProject(ctx: Context, id: String): Project {
             fun num(k: String) = l.getDouble(k).toFloat()
             Look(num("zoom"), num("x"), num("y"), l.getInt("turn"), num("angle"), Back.valueOf(l.getString("back")),
                 if (l.has("trans")) Trans.valueOf(l.getString("trans")) else null,
-                if (l.has("transSec")) num("transSec") else null)
+                if (l.has("transSec")) num("transSec") else null,
+                motion = runCatching { Motion.valueOf(l.optString("motion", "NONE")) }.getOrDefault(Motion.NONE),
+                motionPower = l.optDouble("motionPower", 1.0).toFloat(),
+                tone = runCatching { Tone.valueOf(l.optString("tone", "NONE")) }.getOrDefault(Tone.NONE),
+                bright = l.optDouble("bright", 0.0).toFloat(), contrast = l.optDouble("contrast", 1.0).toFloat(),
+                sat = l.optDouble("sat", 1.0).toFloat())
         }
     } ?: emptyList()
     val o = Options(
         looks = looks, transSec = j.optDouble("transSec", 0.6).toFloat(),
+        edgeIn = j.optBoolean("edgeIn"), edgeOut = j.optBoolean("edgeOut"),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
