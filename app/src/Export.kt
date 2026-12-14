@@ -159,8 +159,9 @@ fun videoBitrate(w: Int, h: Int) = (w * h * 30 * 0.14).toInt()
 fun estimateMb(m: Media, o: Options, duration: Long): Float {
     val (w, h) = outSize(m, o)
     val sound = o.tracks.isNotEmpty() || o.voice != null || (m.photos == null && o.videoVol > 0f)
+    val len = duration / o.speed
     val bits = videoBitrate(w, h) + if (sound) 128_000 else 0
-    return bits / 8f * (duration / 1000f) / 1_000_000f
+    return bits / 8f * (len / 1000f) / 1_000_000f
 }
 
 private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Options, done: (String?) -> Unit): Transformer {
@@ -178,19 +179,21 @@ private fun export(ctx: Context, m: Media, s: List<Style>, duration: Long, o: Op
         EditedMediaItem.Builder(item).setDurationUs(duration * 1000).setFrameRate(30)
             .setEffects(Effects(emptyList(), listOf(overlay)))
     } else {
-        val fit: Effect = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
+        val fit: Effect = Presentation.createForWidthAndHeight(w, h,
+            if (o.vlook.back == Back.FILL) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
         EditedMediaItem.Builder(clip(m, o)).setRemoveAudio(o.videoVol == 0f)
-            .setEffects(Effects(if (o.videoVol in 0.001f..0.999f) listOf(Gain(0) { o.videoVol }) else emptyList(), listOf(fit, overlay)))
+            .setEffects(Effects(speedAudio(o) + if (o.videoVol in 0.001f..0.999f) listOf(Gain(0) { o.videoVol }) else emptyList(), videoFxEffects(o) + listOf(fit, overlay) + speedVideo(o)))
     }
     val sequences = mutableListOf(EditedMediaItemSequence.Builder(edited.build()).build())
-    musicSequence(o, duration)?.let { sequences += it }
-    o.voice?.let { v ->
+    val outDur = (duration / o.speed).toLong()
+    sequences += musicSequences(o, outDur)
+    o.voice?.takeIf { outDur - it.at >= 100 }?.let { v ->
         val item = MediaItem.Builder().setUri(v.uri).setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder().setStartPositionMs(v.start)
-                .setEndPositionMs(v.start + minOf(v.span, duration)).build()).build()
-        val total = minOf(v.span, duration)
+                .setEndPositionMs(v.start + minOf(v.span, outDur - v.at)).build()).build()
+        val total = minOf(v.span, outDur - v.at)
         sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(item).setRemoveVideo(true)
-            .setEffects(Effects(listOf(Gain(0) { x -> voiceGain(x, total, o) }), emptyList())).build()).build()
+            .setEffects(Effects(listOf(Gain(0) { x -> voiceGain(x - v.at, total, o) }.apply { delayMs = v.at }), emptyList())).build()).build()
     }
     val encoder = androidx.media3.transformer.DefaultEncoderFactory.Builder(ctx)
         .setRequestedVideoEncoderSettings(
