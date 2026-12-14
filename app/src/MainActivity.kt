@@ -75,10 +75,13 @@ data class Options(
     val voice: Track? = null, // mikrofondan ýazylan ses
     val voiceVol: Float = 1f, val voiceFadeIn: Float = 0f, val voiceFadeOut: Float = 0f,
     val joins: List<Long> = emptyList(), // goşulan wideolaryň birleşen ýerleri (faýl wagty, ms)
+    val speed: Float = 1f, // wideonyň tizligi (0.25x..4x)
+    val vlook: Look = Look(), // wideonyň aýlanyşy (turn) we reňk sazlamasy
+    val flipH: Boolean = false, val flipV: Boolean = false, // wideonyň aýnasy
 )
 
 fun outSize(m: Media, o: Options): Pair<Int, Int> {
-    val r = if (o.ratio > 0f) o.ratio else m.ratio
+    val r = if (o.ratio > 0f) o.ratio else m.shownRatio(o)
     val w = if (r >= 1f) (o.res * r).toInt() else o.res
     val h = if (r >= 1f) o.res else (o.res / r).toInt()
     return w / 2 * 2 to h / 2 * 2
@@ -240,8 +243,8 @@ class Blocks {
 }
 
 private enum class Tab(val icon: String, val title: String, val color: Long) {
-    TEXT(Ic.TEXT, "Täze tekst", 0xFF82B374),
-    SOUND(Ic.MUSIC, "Ses", 0xFFC4704F), CUT(Ic.CUT, "Kesmek", 0xFFE0A76C), SIZE(Ic.SIZE, "Ölçeg", 0xFFC97B8A),
+    TEXT(Ic.TEXT, "Täze tekst", 0xFF82B374), STICKER(Ic.STICKER, "Stiker", 0xFF6C9BD1),
+    SOUND(Ic.MUSIC, "Ses", 0xFFC4704F), CUT(Ic.CUT, "Kesmek", 0xFFE0A76C), EFFECT(Ic.FILTER, "Effekt", 0xFFB48ED6), SIZE(Ic.SIZE, "Ölçeg", 0xFFC97B8A),
     SAVE(Ic.CHECK, "Sakla", 0xFF82B374)
 }
 
@@ -266,6 +269,7 @@ fun App() {
     var picked1 by remember { mutableIntStateOf(0) } // saýlanan aýdym, -1 = ses ýazgy
     var editSong by remember { mutableStateOf(false) }
     var recScreen by remember { mutableStateOf(false) }
+    var recordAt by remember { mutableLongStateOf(0) } // ses ýazgynyň başlanýan wagty
     var draft by remember { mutableStateOf<Track?>(null) } // entek tassyklanmadyk ýazgy
     var count by remember { mutableIntStateOf(0) }
     var wait3 by remember { mutableStateOf(false) }
@@ -567,9 +571,40 @@ fun App() {
     val music = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { withContext(Dispatchers.IO) { songInfo(ctx, uri) } }
-                .onSuccess { o = o.copy(tracks = o.tracks + Track(uri, it.name, it.length)) }
+                .onSuccess { o = o.copy(tracks = o.tracks + Track(uri, it.name, it.length, at = (time / o.speed).toLong().coerceAtMost(maxOf(0L, (duration / o.speed).toLong() - 500)))) }
                 .onFailure { Exporter.message = "Aýdym açylmady: ${it.message}" }
         }
+    }
+    // saýlanan aýdymy oýnaýjynyň ýerinde ikä bölýär
+    fun splitSong() {
+        val i = picked1
+        val t = o.tracks.getOrNull(i) ?: return
+        if (o.tracks.size >= 5) return
+        val at = (time / o.speed).toLong()
+        val rel = at - t.at
+        if (rel < 500 || rel > t.span - 500) {
+            Toast.makeText(ctx, "Oýnaýjyny aýdymyň içine goýuň", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val a = t.copy(end = t.start + rel, fadeOut = 0f)
+        val b = t.copy(start = t.start + rel, at = at, fadeIn = 0f)
+        pause()
+        o = o.copy(tracks = o.tracks.toMutableList().also { it[i] = a; it.add(i + 1, b) })
+    }
+    // wideonyň sesi aýdym hökmünde goşulýar, wideonyň öz sesi öçürilýär
+    fun extractAudio() {
+        val cur = m ?: return
+        if (cur.photos != null || o.tracks.size >= 5) return
+        val has = MediaMetadataRetriever().run {
+            try { setDataSource(ctx, cur.uri); extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes" }
+            catch (e: Exception) { false } finally { release() }
+        }
+        if (!has) { Toast.makeText(ctx, "Bu wideoda ses ýok", Toast.LENGTH_SHORT).show(); return }
+        val track = Track(cur.uri, "Wideo sesi", cur.duration, o.from, if (o.to < cur.duration) o.to else 0L)
+        val index = o.tracks.size
+        o = o.copy(tracks = o.tracks + track, videoVol = 0f)
+        picked1 = index
+        Toast.makeText(ctx, "Wideonyň sesi aýdym bolup goşuldy", Toast.LENGTH_SHORT).show()
     }
     val font = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -645,38 +680,9 @@ fun App() {
     LaunchedEffect(player, o.from, o.to) {
         if (player != null && m != null) { player.setMediaItem(clip(m, o)); player.prepare(); player.seekTo(time) }
     }
+    LaunchedEffect(player, o.speed) { player?.setPlaybackSpeed(o.speed) }
     LaunchedEffect(player, o.videoVol, recording) { player?.volume = if (recording) 0f else o.videoVol }
     val photoMode = m?.photos != null
-    // aýdymlar yzly-yzyna oýnalýar we wideo gutarýança gaýtalanýar; uzynlygy belli bolmadyklar goşulmaýar
-    val playlist = remember(o.tracks) { o.tracks.filter { it.span > 100 }.ifEmpty { o.tracks } }
-    val spans = remember(playlist) { playlist.map { it.span } }
-    val song = remember(playlist, photoMode) {
-        playlist.takeIf { it.isNotEmpty() }?.let { list -> ExoPlayer.Builder(ctx).build().apply {
-            setMediaItems(list.map { t ->
-                val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start)
-                if (t.span > 100 && t.stop < t.len) clip.setEndPositionMs(t.stop)
-                MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clip.build()).build()
-            })
-            repeatMode = Player.REPEAT_MODE_ALL
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    Toast.makeText(ctx, "Aýdym oýnalmady: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
-                }
-            })
-            // wideoda focus-y wideo pleýeri dolandyrýar; ikisi bir wagtda sorasa, biri-birini saklaýar
-            if (photoMode) {
-                setAudioAttributes(mediaAudio, true)
-                setHandleAudioBecomingNoisy(true)
-                addListener(object : Player.Listener {
-                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
-                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) playing = false
-                    }
-                })
-            }
-            prepare() } }
-    }
-    DisposableEffect(song) { onDispose { song?.release() } }
     DisposableEffect(player) { onDispose { player?.release() } }
     // kesmek slaýderi süýşürilende: doly wideo açylýar we tutawajyň ýerindäki kadr görkezilýär
     var previewing by remember(m) { mutableStateOf(false) }
@@ -705,7 +711,7 @@ fun App() {
     fun replaceVideo() { player?.pause(); replace.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
     fun appendVideo(end: Boolean) { addAtEnd = end; player?.pause(); addVid.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
     // programma arka plana geçende wideo we aýdym saklanýar
-    DisposableEffect(player, song) {
+    DisposableEffect(player) {
         val lifecycle = (ctx as ComponentActivity).lifecycle
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && pickerOpen[0]) {
@@ -719,7 +725,6 @@ fun App() {
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 wasPlaying[0] = pickerOpen[0] && (player?.isPlaying ?: playing)
                 player?.pause()
-                song?.pause()
                 playing = false
             }
         }
@@ -739,7 +744,7 @@ fun App() {
         onDispose { if (full) bars.show(types) }
     }
     LaunchedEffect(tab, m == null) { if (tab != null || m == null) full = false }
-    LaunchedEffect(player, duration, song) {
+    LaunchedEffect(player, duration) {
         begin = System.currentTimeMillis()
         while (duration > 0) {
             withFrameMillis { }
@@ -760,22 +765,6 @@ fun App() {
             }
             begin = now
             isOn = player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } ?: playing
-            song?.let {
-                it.volume = if (recording) 0f else o.musicVol * fadeGain(time, duration, o)
-                val on = player?.isPlaying ?: (m != null && playing)
-                if (it.playWhenReady != on) it.playWhenReady = on
-                val all = spans.sum()
-                // bufer doldurylýarka täzeden böküdilmeýär
-                if (all > 100 && spans.all { s -> s > 100 } && it.playbackState != Player.STATE_BUFFERING) {
-                    var r = time % all
-                    val have = spans.take(it.currentMediaItemIndex).sum() + it.currentPosition
-                    val diff = kotlin.math.abs(have - r).let { d -> minOf(d, kotlin.math.abs(all - d)) }
-                    var idx = 0
-                    while (idx < spans.lastIndex && r >= spans[idx]) { r -= spans[idx]; idx++ }
-                    // oýnap durka diňe uly tapawut düzedilýär (ses kesilmez), pauzada bolsa takyk
-                    if (diff > (if (on) 1000 else 100)) it.seekTo(idx, r)
-                }
-            }
         }
     }
     fun seek(t: Long) {
@@ -823,7 +812,6 @@ fun App() {
     fun startExport() {
         val cur = m ?: return
         player?.pause()
-        song?.pause()
         Exporter.start(ctx, cur, blocks.list, o, duration)
     }
     // rugsat berilmese-de eksport başlaýar, diňe bildiriş görünmeýär
@@ -859,6 +847,18 @@ fun App() {
         }
         blocks.selected = true
         tab = Tab.TEXT
+    }
+    // emoji/stiker: ýöne tekst bloky, ortada goşulýar; süýräp, ulaldyp bolýar
+    fun addSticker(e: String) {
+        val from = time.coerceIn(0L, maxOf(0L, duration - 500))
+        val new = style.copy(text = e, anim = Anim.FADE, size = 0.14f, start = from, end = duration, x = 0.5f, y = 0.5f,
+            marks = null, angle = 0f, back = 0, outline = false, neon = false, keep = false)
+        if (blocks.list.size == 1 && style.text.isBlank()) style = new
+        else {
+            blocks.list = blocks.list + new
+            blocks.index = blocks.list.lastIndex
+        }
+        blocks.selected = true
     }
     // ýazylman galan boş tekst panel ýapylanda aýrylýar
     LaunchedEffect(tab) {
@@ -933,7 +933,7 @@ fun App() {
     }
     fun close() {
         vm.autosave(ctx.applicationContext) { Exporter.message = it }
-        player?.pause(); song?.pause()
+        player?.pause()
         tab = null; sync = null; blocks.selected = false; history.clear(); future.clear(); media = null; o = Options()
     }
     BackHandler(m != null) {
@@ -981,8 +981,7 @@ fun App() {
                         onEdit = ::editText,
                         editing = { tab == Tab.TEXT },
                         onTap = { if (tab == Tab.TEXT) Unit else if (blocks.selected && sync == null) blocks.selected = false else toggle() }))) {
-                    if (m.photos == null) AndroidView({ c -> TextureView(c) },
-                        Modifier.align(Alignment.Center).aspectRatio(m.ratio), update = { player?.setVideoTextureView(it) })
+                    if (m.photos == null) VideoSurface(m, o, player, ow.toFloat() / oh)
                     Canvas(Modifier.matchParentSize().clipToBounds()) {
                         drawIntoCanvas { c ->
                             m.photos?.let { drawSlides(c.nativeCanvas, size.width, size.height, it, o, time) }
@@ -1053,12 +1052,19 @@ fun App() {
                 }
                 val current = tab
                 val photoPanel = current == Tab.CUT && m.photos != null
-                VoiceSync(if (recScreen) draft else o.voice, { isOn && !recording }, { time }) { voiceGain(time, minOf(o.voice?.span ?: duration, duration), o) }
+                val outT = { (time / o.speed).toLong() }
+                VoiceSync(if (recScreen) draft else o.voice, { isOn && !recording }, outT) {
+                    val v = if (recScreen) draft else o.voice
+                    voiceGain(outT() - (v?.at ?: 0L), v?.span ?: duration, o)
+                }
+                o.tracks.forEachIndexed { i, t ->
+                    key(i, t.uri) { VoiceSync(t, { isOn && !recording }, outT) { trackGain(outT() - t.at, t) } }
+                }
                 fun stopRecording() {
                     if (!recording) return
                     recording = false
                     pause()
-                    voiceRec.stop()?.let { draft = it }
+                    voiceRec.stop()?.let { draft = it.copy(at = recordAt) }
                 }
                 val strip: @Composable () -> Unit = {
                 if (!full && (current == null || photoPanel || current == Tab.SOUND)) Timeline(m, o.from, blocks, duration, { time }, sync == null && progress == null, ::pause, ::seek,
@@ -1076,7 +1082,7 @@ fun App() {
                 if (current == null) {
                     if (sync == null && !full) Row(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF272727))
                         .horizontalScroll(rememberScrollState())) {
-                        Tab.entries.filter { it != Tab.SAVE }.forEach { t ->
+                        Tab.entries.filter { it != Tab.SAVE && !(it == Tab.EFFECT && m.photos != null) }.forEach { t ->
                             val timer = t == Tab.CUT && m.photos != null
                             Column(Modifier.width(78.dp).clickable(enabled = progress == null) {
                                     if (t == Tab.TEXT) addText()
@@ -1106,7 +1112,9 @@ fun App() {
                     if (recScreen) {
                         fun leave() { countJob[0]?.cancel(); count = 0; stopRecording(); pause(); draft = null; recScreen = false }
                         fun begin() {
-                            pause(); seek(0)
+                            pause()
+                            if (time >= duration - 500) seek(0)
+                            recordAt = (time / o.speed).toLong()
                             if (voiceRec.start(ctx)) { draft = null; recording = true; toggle() }
                             else Exporter.message = "Ses ýazyp bolmady"
                         }
@@ -1118,22 +1126,24 @@ fun App() {
                                 count = 0; begin()
                             }
                             else begin()
-                        }, { leave() }, { pause(); draft = null; seek(0) }, {
+                        }, { leave() }, { pause(); draft = null }, {
                             draft?.let { o = o.copy(voice = it, voiceVol = 1f, voiceFadeIn = 0f, voiceFadeOut = 0f); picked1 = -1 }
                             leave()
                         })
                         strip()
                     } else if (editSong) {
-                        SongEditor(o, picked1, duration, { o = it }) { editSong = false }
+                        SongEditor(o, picked1, (duration / o.speed).toLong(), (time / o.speed).toLong(), { o = it }) { editSong = false }
                     } else {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
                     SoundButtons(recording, o.tracks.size < 5, { pickerOpen[0] = true; music.launch(arrayOf("audio/*")) }) {
-                        pause(); seek(0); draft = null; recScreen = true
+                        pause(); draft = null; recScreen = true
                     }
+                    if (m.photos == null) SoundAction(Ic.VIDEO, "WIDEODAN", o.tracks.size < 5 && !recording) { extractAudio() }
                     // saýlanan sesi redaktirlemek we pozmak
                     if (o.tracks.isNotEmpty() || o.voice != null) {
                         if (picked1 >= o.tracks.size) picked1 = 0
                         SoundAction(Ic.PENCIL, "REDAKTIRLE", has && !recording) { pause(); editSong = true }
+                        SoundAction(Ic.CUT, "BÖL", picked1 >= 0 && has && !recording && o.tracks.size < 5) { splitSong() }
                         SoundAction(Ic.TRASH, "POZ", !recording && (has || o.voice != null)) {
                             if (picked1 >= 0 && has) o = o.copy(tracks = o.tracks.filterIndexed { x, _ -> x != picked1 })
                             else o = o.copy(voice = null)
@@ -1141,7 +1151,7 @@ fun App() {
                         }
                     }
                     }
-                    SoundLane(o, time, duration, picked1) { picked1 = it }
+                    SoundLane(o, (time / o.speed).toLong(), (duration / o.speed).toLong(), picked1) { picked1 = it }
                     strip()
                     if (m.photos == null) Box(Modifier.padding(horizontal = 16.dp)) {
                         Volume("Wideonyň sesi", o.videoVol) { o = o.copy(videoVol = it) }
@@ -1161,6 +1171,8 @@ fun App() {
                         val s = style
                         when (current) {
                 Tab.TEXT -> {}
+                Tab.STICKER -> StickerPanel { addSticker(it) }
+                Tab.EFFECT -> if (m.photos == null) VideoEffectPanel(o) { o = it }
                 Tab.CUT -> {
                     if (m?.photos != null) PhotoPanel(
                         m.photos, picked, o, photoPage, { photoPage = it },
