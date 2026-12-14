@@ -49,6 +49,8 @@ fun fadeGain(t: Long, total: Long, o: Options): Float {
 // eksportda sesiň gatylygyny üýtgedýär; time = bölegiň wideodaky başlanýan ýeri
 class Gain(private val time: Long, private val gain: (Long) -> Float) : BaseAudioProcessor() {
     private var frames = 0L
+    var delayMs = 0L // bölek wideoda şu wagtdan başlasyn: öňünden sessizlik goşulýar
+    private var delayed = false
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT)
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -57,8 +59,12 @@ class Gain(private val time: Long, private val gain: (Long) -> Float) : BaseAudi
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-        val out = replaceOutputBuffer(inputBuffer.remaining())
         val channels = inputAudioFormat.channelCount
+        val silence = if (delayed) 0 else (delayMs * inputAudioFormat.sampleRate / 1000).toInt() * channels * 2
+        delayed = true
+        val out = replaceOutputBuffer(inputBuffer.remaining() + silence)
+        repeat(silence / 2) { out.putShort(0) }
+        frames += silence / (channels * 2)
         while (inputBuffer.remaining() >= channels * 2) {
             val g = gain(time + frames * 1000 / inputAudioFormat.sampleRate)
             repeat(channels) { out.putShort((inputBuffer.short * g).toInt().coerceIn(-32768, 32767).toShort()) }
@@ -69,38 +75,39 @@ class Gain(private val time: Long, private val gain: (Long) -> Float) : BaseAudi
 }
 
 // bir aýdym: start-dan stop-a çenli bölegi oýnalýar (end = 0 bolsa, soňuna çenli)
-data class Track(val uri: Uri, val name: String, val len: Long, val start: Long = 0, val end: Long = 0) {
+// at = aýdymyň wideoda başlanýan wagty (ms); vol/fadeIn/fadeOut = diňe şu aýdymyň sesi we ýuwaş başlamagy/gutarmagy
+data class Track(val uri: Uri, val name: String, val len: Long, val start: Long = 0, val end: Long = 0,
+                 val at: Long = 0, val vol: Float = 1f, val fadeIn: Float = 0f, val fadeOut: Float = 0f) {
     val stop: Long get() = if (end > start && end < len) end else len
     val span: Long get() = stop - start
 }
 
-// aýdymlar yzly-yzyna goýulýar we wideo gutarýança gaýtalanýar
-fun musicSequence(o: Options, duration: Long): EditedMediaItemSequence? {
-    if (o.tracks.isEmpty()) return null
-    val known = o.tracks.filter { it.span > 100 }
-    if (known.isEmpty()) {
+// bir aýdymyň gatylygy: rel = aýdymyň öz wagty (ms), total = oýnaljak uzynlygy
+fun trackGain(rel: Long, t: Track, total: Long = t.span): Float {
+    var g = 1f
+    if (t.fadeIn > 0f) g = minOf(g, rel / (t.fadeIn * 1000f))
+    if (t.fadeOut > 0f) g = minOf(g, (total - rel) / (t.fadeOut * 1000f))
+    return t.vol * g.coerceIn(0f, 1f)
+}
+
+// her aýdym öz sekwensiýasynda, wideoda saýlanan wagtyndan başlaýar
+fun musicSequences(o: Options, duration: Long): List<EditedMediaItemSequence> = o.tracks.mapNotNull { t ->
+    val room = duration - t.at
+    if (room < 100) return@mapNotNull null
+    if (t.span <= 100) {
         // uzynlygy näbelli bolsa, tutuş faýl gaýtalanýar
-        val t = o.tracks.first()
         val item = MediaItem.Builder().setUri(t.uri).setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start).build()).build()
         val edited = EditedMediaItem.Builder(item).setRemoveVideo(true)
-            .setEffects(Effects(listOf(Gain(0) { x -> o.musicVol * fadeGain(x, duration, o) }), emptyList())).build()
-        return EditedMediaItemSequence.Builder(listOf(edited)).setIsLooping(true).build()
+            .setEffects(Effects(listOf(Gain(0) { _ -> t.vol }.apply { delayMs = t.at }), emptyList())).build()
+        return@mapNotNull EditedMediaItemSequence.Builder(listOf(edited)).setIsLooping(true).build()
     }
-    val items = mutableListOf<EditedMediaItem>()
-    var at = 0L
-    var n = 0
-    while (at < duration) {
-        val t = known[n % known.size]
-        n++
-        val part = minOf(t.span, duration - at)
-        val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start).setEndPositionMs(t.start + part)
-        val item = MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clipping.build()).build()
-        items += EditedMediaItem.Builder(item).setRemoveVideo(true)
-            .setEffects(Effects(listOf(Gain(at) { x -> o.musicVol * fadeGain(x, duration, o) }), emptyList())).build()
-        at += part
-    }
-    return EditedMediaItemSequence.Builder(items).build()
+    val part = minOf(t.span, room)
+    val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(t.start).setEndPositionMs(t.start + part)
+    val item = MediaItem.Builder().setUri(t.uri).setClippingConfiguration(clipping.build()).build()
+    val edited = EditedMediaItem.Builder(item).setRemoveVideo(true)
+        .setEffects(Effects(listOf(Gain(0) { x -> trackGain(x - t.at, t, part) }.apply { delayMs = t.at }), emptyList())).build()
+    EditedMediaItemSequence.Builder(listOf(edited)).build()
 }
 
 class Song(val name: String, val length: Long)
@@ -165,12 +172,13 @@ suspend fun waveform(ctx: Context, uri: Uri, length: Long, bars: Int = 160): Lis
 
 private fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
-// bir aýdymy redaktirlemek meýdany
+// bir aýdymy redaktirlemek meýdany; time = oýnaýjynyň wagty (wideo wagty)
 @Composable
-fun SongEditor(o: Options, index: Int, duration: Long, set: (Options) -> Unit, done: () -> Unit) {
+fun SongEditor(o: Options, index: Int, duration: Long, time: Long, set: (Options) -> Unit, done: () -> Unit) {
     val voice = index < 0
     val track = (if (voice) o.voice else o.tracks.getOrNull(index)) ?: return
     val accent = if (voice) Color(0xFFD9666A) else Color(0xFF9B74C4)
+    fun upd(n: Track) = set(if (voice) o.copy(voice = n) else o.copy(tracks = o.tracks.mapIndexed { x, old -> if (x == index) n else old }))
     Column(Modifier.fillMaxWidth().background(Color(0xFF272727)).padding(horizontal = 24.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,20 +187,23 @@ fun SongEditor(o: Options, index: Int, duration: Long, set: (Options) -> Unit, d
             CircleIcon(Ic.CHECK, "Taýýar", Color.Transparent, 44.dp, onClick = done)
         }
         Text("Wideonyň uzynlygy ${clock(duration)}", Modifier.align(Alignment.End), style = MaterialTheme.typography.labelMedium)
-        key(index, track.uri) {
-            TrackRow(track, accent) { n ->
-                set(if (voice) o.copy(voice = n) else o.copy(tracks = o.tracks.mapIndexed { x, old -> if (x == index) n else old }))
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Başlanýar: ${clock(track.at)}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            OutlinedButton({ upd(track.copy(at = time.coerceIn(0L, maxOf(0L, duration - 500)))) }) { Text("Şu ýerden") }
+            OutlinedButton({ upd(track.copy(at = 0L)) }, enabled = track.at != 0L) { Text("Başdan") }
         }
-        Volume("Sesi", if (voice) o.voiceVol else o.musicVol) { set(if (voice) o.copy(voiceVol = it) else o.copy(musicVol = it)) }
+        key(index, track.uri) {
+            TrackRow(track, accent) { n -> upd(n) }
+        }
+        Volume("Sesi", if (voice) o.voiceVol else track.vol) { if (voice) set(o.copy(voiceVol = it)) else upd(track.copy(vol = it)) }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            val up = if (voice) o.voiceFadeIn else if (o.fadeIn) o.fadeInSec else 0f
-            val down = if (voice) o.voiceFadeOut else if (o.fadeOut) o.fadeOutSec else 0f
+            val up = if (voice) o.voiceFadeIn else track.fadeIn
+            val down = if (voice) o.voiceFadeOut else track.fadeOut
             Fade("Ýuwaş başlamak", up, Modifier.weight(1f)) {
-                set(if (voice) o.copy(voiceFadeIn = it) else o.copy(fadeIn = it > 0f, fadeInSec = it))
+                if (voice) set(o.copy(voiceFadeIn = it)) else upd(track.copy(fadeIn = it))
             }
             Fade("Ýuwaş gutarmak", down, Modifier.weight(1f)) {
-                set(if (voice) o.copy(voiceFadeOut = it) else o.copy(fadeOut = it > 0f, fadeOutSec = it))
+                if (voice) set(o.copy(voiceFadeOut = it)) else upd(track.copy(fadeOut = it))
             }
         }
     }
