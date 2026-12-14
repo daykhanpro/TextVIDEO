@@ -575,22 +575,6 @@ fun App() {
                 .onFailure { Exporter.message = "Aýdym açylmady: ${it.message}" }
         }
     }
-    // saýlanan aýdymy oýnaýjynyň ýerinde ikä bölýär
-    fun splitSong() {
-        val i = picked1
-        val t = o.tracks.getOrNull(i) ?: return
-        if (o.tracks.size >= 5) return
-        val at = (time / o.speed).toLong()
-        val rel = at - t.at
-        if (rel < 500 || rel > t.span - 500) {
-            Toast.makeText(ctx, "Oýnaýjyny aýdymyň içine goýuň", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val a = t.copy(end = t.start + rel, fadeOut = 0f)
-        val b = t.copy(start = t.start + rel, at = at, fadeIn = 0f)
-        pause()
-        o = o.copy(tracks = o.tracks.toMutableList().also { it[i] = a; it.add(i + 1, b) })
-    }
     // wideonyň sesi aýdym hökmünde goşulýar, wideonyň öz sesi öçürilýär
     fun extractAudio() {
         val cur = m ?: return
@@ -774,6 +758,22 @@ fun App() {
     }
     fun pause() {
         if (player != null) player.pause() else playing = false
+    }
+    // saýlanan aýdymy oýnaýjynyň ýerinde ikä bölýär
+    fun splitSong() {
+        val i = picked1
+        val t = o.tracks.getOrNull(i) ?: return
+        if (o.tracks.size >= 5) return
+        val at = (time / o.speed).toLong()
+        val rel = at - t.at
+        if (rel < 500 || rel > t.span - 500) {
+            Toast.makeText(ctx, "Oýnaýjyny aýdymyň içine goýuň", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val a = t.copy(end = t.start + rel, fadeOut = 0f)
+        val b = t.copy(start = t.start + rel, at = at, fadeIn = 0f)
+        pause()
+        o = o.copy(tracks = o.tracks.toMutableList().also { it[i] = a; it.add(i + 1, b) })
     }
     fun toggle() {
         stopAt = null
