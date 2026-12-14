@@ -71,21 +71,14 @@ fun SoundLane(o: Options, time: Long, duration: Long, selected: Int, select: (In
         LaunchedEffect(t.uri) { p = waveform(ctx, t.uri, t.len) ?: emptyList() }
         p
     }
-    // her bölek: (haýsy aýdym, başy, soňy)
-    val parts = mutableListOf<Triple<Int, Long, Long>>()
-    var at = 0L
-    var n = 0
-    while (o.tracks.any { it.span > 100 } && at < duration) {
-        val i = n++ % o.tracks.size
-        if (o.tracks[i].span <= 100) continue
-        val end = minOf(duration, at + o.tracks[i].span)
-        parts += Triple(i, at, end); at = end
-    }
+    // her aýdym öz setirinde: (haýsy aýdym, başy, soňy); -1 = ses ýazgy
+    val lanes = o.tracks.indices.filter { o.tracks[it].span > 100 && o.tracks[it].at < duration }
+        .map { listOf(Triple(it, o.tracks[it].at, minOf(duration, o.tracks[it].at + o.tracks[it].span))) } +
+        listOfNotNull(o.voice?.takeIf { it.at < duration }?.let { listOf(Triple(-1, it.at, minOf(duration, it.at + it.span))) })
     val ink = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE } }
-    fun lane(voice: Boolean) = if (voice) listOfNotNull(o.voice?.let { Triple(-1, 0L, minOf(duration, it.span)) }) else parts
-    listOf(false, true).forEach { voice ->
-        val list = lane(voice)
-        if (list.isNotEmpty()) Canvas(Modifier.fillMaxWidth().height(if (voice) 26.dp else 40.dp)
+    lanes.forEach { list ->
+        val voice = list.first().first < 0
+        if (list.isNotEmpty()) Canvas(Modifier.fillMaxWidth().height(if (voice) 26.dp else 32.dp)
             .pointerInput(list, time, pps) {
                 detectTapGestures { p ->
                     val t = time + ((p.x - size.width / 2f) * 1000 / pps).toLong()
