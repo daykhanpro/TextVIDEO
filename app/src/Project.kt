@@ -113,9 +113,10 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
     val tracks = JSONArray()
     o.tracks.forEach { t ->
         val own = t.uri.scheme == "file" && t.uri.path?.startsWith(dir.path) == true
-        val name = if (own) t.uri.lastPathSegment!! else "music${t.uri.toString().hashCode()}"
+        val name = if (own) t.uri.lastPathSegment!! else if (video != null && t.uri == m.uri) video else "music${t.uri.toString().hashCode()}"
         copy(t.uri, name)
-        tracks.put(JSONObject().put("file", name).put("name", t.name).put("len", t.len).put("start", t.start).put("end", t.end))
+        tracks.put(JSONObject().put("file", name).put("name", t.name).put("len", t.len).put("start", t.start).put("end", t.end)
+            .put("at", t.at).put("vol", t.vol.toDouble()).put("fin", t.fadeIn.toDouble()).put("fout", t.fadeOut.toDouble()))
     }
     val list = JSONArray()
     blocks.forEach { s ->
@@ -130,7 +131,7 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
         .put("tracks", tracks).putOpt("voice", o.voice?.let { v ->
             val name = v.uri.lastPathSegment!!
             copy(v.uri, name)
-            JSONObject().put("file", name).put("len", v.len).put("start", v.start).put("end", v.end)
+            JSONObject().put("file", name).put("len", v.len).put("start", v.start).put("end", v.end).put("at", v.at)
                 .put("vol", o.voiceVol.toDouble()).put("in", o.voiceFadeIn.toDouble()).put("out", o.voiceFadeOut.toDouble())
         }).put("transSec", o.transSec.toDouble()).put("edgeIn", o.edgeIn).put("edgeOut", o.edgeOut)
         .put("looks", JSONArray().also { a ->
@@ -144,6 +145,9 @@ fun saveProject(ctx: Context, id: String, m: Media, blocks: List<Style>, o: Opti
             }
         })
         .put("musicVol", o.musicVol.toDouble()).put("videoVol", o.videoVol.toDouble()).put("fadeIn", o.fadeIn).put("fadeInSec", o.fadeInSec.toDouble()).put("fadeOutSec", o.fadeOutSec.toDouble()).put("fadeOut", o.fadeOut).put("trans", o.trans.name).put("secs", JSONArray(o.secs.map { it.toDouble() }))
+        .put("vlook", JSONObject().put("turn", o.vlook.turn).put("zoom", o.vlook.zoom.toDouble()).put("px", o.vlook.x.toDouble()).put("py", o.vlook.y.toDouble()).put("back", o.vlook.back.name).put("tone", o.vlook.tone.name).put("bright", o.vlook.bright.toDouble())
+            .put("contrast", o.vlook.contrast.toDouble()).put("sat", o.vlook.sat.toDouble()))
+        .put("speed", o.speed.toDouble()).put("flipH", o.flipH).put("flipV", o.flipV)
     writeSafe(File(dir, "project.json")) { it.write(json.toString().toByteArray()) }
     // artyk galan suratlar pozulýar (json ýazylandan soň)
     val keepPhotos = photoFiles.toSet()
@@ -212,19 +216,31 @@ fun loadProject(ctx: Context, id: String): Project {
                 sat = l.optDouble("sat", 1.0).toFloat())
         }
     } ?: emptyList()
+    var run = 0L // köne taslamalarda aýdymlar yzly-yzyna goýulýar
     val o = Options(
+        vlook = j.optJSONObject("vlook")?.let { v ->
+            Look(turn = v.optInt("turn", 0), zoom = v.optDouble("zoom", 1.0).toFloat(), x = v.optDouble("px", 0.0).toFloat(), y = v.optDouble("py", 0.0).toFloat(),
+                back = runCatching { Back.valueOf(v.optString("back", "BLACK")) }.getOrDefault(Back.BLACK), tone = runCatching { Tone.valueOf(v.optString("tone", "NONE")) }.getOrDefault(Tone.NONE),
+                bright = v.optDouble("bright", 0.0).toFloat(), contrast = v.optDouble("contrast", 1.0).toFloat(), sat = v.optDouble("sat", 1.0).toFloat())
+        } ?: Look(),
+        speed = j.optDouble("speed", 1.0).toFloat(), flipH = j.optBoolean("flipH"), flipV = j.optBoolean("flipV"),
         looks = looks, transSec = j.optDouble("transSec", 0.6).toFloat(),
         edgeIn = j.optBoolean("edgeIn"), edgeOut = j.optBoolean("edgeOut"),
         ratio = j.getDouble("ratio").toFloat(), res = j.getInt("res"), from = j.getLong("from"), to = j.getLong("to"),
         joins = j.optJSONArray("joins")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
-        voice = j.optJSONObject("voice")?.let { Track(Uri.fromFile(File(dir, it.getString("file"))), "Ses ýazgy", it.getLong("len"), it.optLong("start"), it.optLong("end")) },
+        voice = j.optJSONObject("voice")?.let { Track(Uri.fromFile(File(dir, it.getString("file"))), "Ses ýazgy", it.getLong("len"), it.optLong("start"), it.optLong("end"), at = it.optLong("at")) },
         voiceVol = j.optJSONObject("voice")?.optDouble("vol", 1.0)?.toFloat() ?: 1f,
         voiceFadeIn = j.optJSONObject("voice")?.optDouble("in", 0.0)?.toFloat() ?: 0f,
         voiceFadeOut = j.optJSONObject("voice")?.optDouble("out", 0.0)?.toFloat() ?: 0f,
         tracks = j.optJSONArray("tracks")?.let { a ->
             List(a.length()) { n ->
                 val t = a.getJSONObject(n)
-                Track(Uri.fromFile(File(dir, t.getString("file"))), t.optString("name", "Aýdym"), t.optLong("len"), t.optLong("start"), t.optLong("end"))
+                Track(Uri.fromFile(File(dir, t.getString("file"))), t.optString("name", "Aýdym"), t.optLong("len"), t.optLong("start"), t.optLong("end"),
+                    at = if (t.has("at")) t.optLong("at") else run,
+                    vol = t.optDouble("vol", j.optDouble("musicVol", 1.0)).toFloat(),
+                    fadeIn = t.optDouble("fin", if (j.optBoolean("fadeIn")) j.optDouble("fadeInSec", 2.0) else 0.0).toFloat(),
+                    fadeOut = t.optDouble("fout", if (j.optBoolean("fadeOut")) j.optDouble("fadeOutSec", 2.0) else 0.0).toFloat(),
+                ).also { run += it.span }
             }
         } ?: if (j.has("music")) listOf( // köne taslamalarda diňe bir aýdym bar
             Track(Uri.fromFile(File(dir, j.getString("music"))), j.optString("musicName", "Aýdym"), j.optLong("musicLen"), j.optLong("musicStart"))
