@@ -50,9 +50,8 @@ fun Look.motionAt(p: Float): Triple<Float, Float, Float> {
 
 fun Look.hasColor() = tone != Tone.NONE || bright != 0f || contrast != 1f || sat != 1f
 
-// hemme sazlama adaty bolsa null: gosmaca cykdajy yok
-fun Look.colorFilter(): ColorMatrixColorFilter? {
-    if (!hasColor()) return null
+// ton + doýgunlyk (kontrast we ýagtylyksyz); wideo eksportynda hem ulanylýar
+fun Look.mixMatrix(): ColorMatrix {
     val m = ColorMatrix()
     when (tone) {
         Tone.NONE -> {}
@@ -80,6 +79,13 @@ fun Look.colorFilter(): ColorMatrixColorFilter? {
         Tone.VIVID -> m.setSaturation(1.35f)
     }
     if (sat != 1f) m.postConcat(ColorMatrix().apply { setSaturation(sat) })
+    return m
+}
+
+// hemme sazlama adaty bolsa null: gosmaca cykdajy yok
+fun Look.colorFilter(): ColorMatrixColorFilter? {
+    if (!hasColor()) return null
+    val m = mixMatrix()
     if (contrast != 1f || bright != 0f) {
         val c = contrast
         val t = 128f * (1f - c) + 255f * bright
