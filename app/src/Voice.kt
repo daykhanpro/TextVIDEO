@@ -59,22 +59,43 @@ class VoiceRecorder {
     }
 }
 
-// diňlenende ses ýazgy wideo bilen bilelikde oýnaýar
+// diňlenende aýdym/ses ýazgy wideo bilen bilelikde, öz başlanýan wagtynda (track.at) oýnaýar
 @Composable
 fun VoiceSync(track: Track?, on: () -> Boolean, time: () -> Long, volume: () -> Float) {
     val ctx = LocalContext.current
     val player = remember(track?.uri) {
-        track?.let { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(it.uri)); prepare() } }
+        track?.let {
+            ExoPlayer.Builder(ctx).build().apply {
+                // wideodan alnan ses: diňe ses diňlenýär
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true).build()
+                setMediaItem(MediaItem.fromUri(it.uri)); prepare()
+            }
+        }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // programma arka plana geçende ses saklanýar
+    DisposableEffect(player) {
+        val lifecycle = (ctx as androidx.activity.ComponentActivity).lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player?.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val cur by rememberUpdatedState(track)
+    val onNow by rememberUpdatedState(on)
+    val timeNow by rememberUpdatedState(time)
+    val volNow by rememberUpdatedState(volume)
     LaunchedEffect(player) {
-        if (player != null && track != null) while (true) {
+        if (player != null) while (true) {
             withFrameMillis { }
-            val t = time()
-            player.volume = volume()
-            if (on() && t < track.span) {
-                if (!player.playWhenReady || kotlin.math.abs(player.currentPosition - track.start - t) > 700) {
-                    player.seekTo(track.start + t); player.play()
+            val tr = cur ?: continue
+            val t = timeNow() - tr.at
+            player.volume = volNow()
+            if (onNow() && t >= 0 && t < tr.span) {
+                if (!player.playWhenReady || kotlin.math.abs(player.currentPosition - tr.start - t) > 700) {
+                    player.seekTo(tr.start + t); player.play()
                 }
             } else player.pause()
         }
