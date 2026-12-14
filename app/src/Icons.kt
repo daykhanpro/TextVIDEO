@@ -52,6 +52,8 @@ object Ic {
     const val COPY = "M9 9h11v11H9zM15 9V4H4v11h5"
     const val RESIZE = "M6 6l12 12M6 13V6h7M18 11v7h-7"
     const val VIDEO = "M3 6h12v12H3zM15 10l6-4v12l-6-4"
+    const val FILTER = "M14 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M20 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0"
+    const val STICKER = "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M9 10h.1M15 10h.1M8.5 14.5a4.5 4 0 0 0 7 0"
     const val PHOTO = "M3 5h18v14H3zM3 17l5-5 4 4 3-3 6 6M16 9h.1"
 }
 
